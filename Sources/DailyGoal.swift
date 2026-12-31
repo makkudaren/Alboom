@@ -32,10 +32,15 @@ struct DailyGoal {
         save()
     }
 
-    mutating func change(by amount: Int) {
+    /// Returns how much the count really changed, because it never goes below
+    /// zero. Undo reverses exactly that much.
+    @discardableResult
+    mutating func change(by amount: Int) -> Int {
         startNewDayIfNeeded()
+        let before = doneToday
         doneToday = max(0, doneToday + amount)
         save()
+        return doneToday - before
     }
 
     mutating func setTarget(_ newTarget: Int) {

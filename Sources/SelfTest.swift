@@ -26,7 +26,9 @@ enum SelfTest {
             print("SELF-TEST PASSED")
             exit(0)
         } catch {
-            print("SELF-TEST FAILED: \(error)")
+            // Everything on one line, because the build shows only that line.
+            let detail = model.errorMessage.isEmpty ? "" : " App error: \(model.errorMessage)"
+            print("SELF-TEST FAILED: \(error).\(detail)")
             exit(1)
         }
     }
@@ -35,9 +37,13 @@ enum SelfTest {
         // Becoming active also triggers a load. Let that finish first.
         try await Task.sleep(nanoseconds: 2_000_000_000)
         await waitUntilIdle(model)
-        try check(model.phase == .ready, "the library didn't load")
+        let access = PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue
+        try check(
+            model.phase == .ready,
+            "the library didn't load, phase \(model.phase), photo access \(access)")
 
         let before = try await fingerprints()
+        try check(!before.isEmpty, "the simulator's library is empty")
         let videos = PhotoStore.videos().count
         print("Library: \(before.count) items, \(videos) videos")
 
@@ -52,6 +58,8 @@ enum SelfTest {
             try await sortAndUndo(model, at: index, total: total)
         }
 
+        try await sortAgain(model, total: total)
+
         if let firstVideo {
             let item = await PhotoStore.playerItem(for: model.queue[firstVideo])
             try check(item != nil, "a video couldn't be opened")
@@ -59,7 +67,10 @@ enum SelfTest {
 
         let after = try await fingerprints()
         try check(after.count == before.count, "the number of items changed")
-        try check(after == before, "an original file or its details changed")
+        for (id, details) in before where after[id] != details {
+            let changes = Set(details).symmetricDifference(after[id] ?? ["missing"]).sorted()
+            throw Failure(description: "an item changed: \(changes.joined(separator: "; "))")
+        }
         print("All \(after.count) items are unchanged")
     }
 
@@ -68,7 +79,7 @@ enum SelfTest {
         guard let item = model.current else { throw Failure(description: "no current item") }
         let id = item.localIdentifier
 
-        await model.fileIntoAlbum(titled: "Self test")
+        await model.add(toAlbumTitled: "Self test")
         try check(model.queue.count == total - 1, "filing didn't take the item out of the batch")
         try check(contents(of: "Self test", in: model) == [id], "the item isn't in the album")
         await model.undo()
@@ -88,6 +99,45 @@ enum SelfTest {
         await model.undo()
         try check(model.isFavorite(item) == wasFavorite, "undo didn't restore the favorite")
         try check(!model.isShowingError, model.errorMessage)
+    }
+
+    /// Adds, removes and undoes with items that are already in an album.
+    private static func sortAgain(_ model: SorterModel, total: Int) async throws {
+        model.move(to: 0)
+        guard let item = model.current else { throw Failure(description: "no current item") }
+        let id = item.localIdentifier
+        let title = "Self test"
+        await model.add(toAlbumTitled: title)
+        await model.add(toAlbumTitled: title)
+        let original = contents(of: title, in: model)
+        try check(original.count == 2 && original.contains(id), "two items weren't added")
+
+        model.setIncludeSorted(true)
+        try check(model.queue.count == model.group.total, "sorted items aren't in the batch")
+        model.jump(to: item)
+        try check(model.current == item, "couldn't go to a sorted item")
+
+        await model.add(toAlbumTitled: "Self test 2")
+        try check(contents(of: "Self test 2", in: model) == [id], "the second album is wrong")
+        try check(contents(of: title, in: model) == original, "adding changed the first album")
+        await model.undo()
+
+        guard let album = model.albums.first(where: { $0.title == title }) else {
+            throw Failure(description: "the album is missing")
+        }
+        await model.remove(from: album)
+        try check(
+            contents(of: title, in: model) == original.filter { $0 != id },
+            "removing took out the wrong item")
+        await model.undo()
+        try check(contents(of: title, in: model) == original, "undo changed the album's order")
+
+        model.setIncludeSorted(false)
+        try check(model.queue.count == total - 2, "sorted items stayed in the batch")
+        await model.undo()
+        await model.undo()
+        try check(model.queue.count == total, "undo didn't bring both items back")
+        try check(contents(of: title, in: model).isEmpty, "undo left items in the album")
     }
 
     private static func contents(of title: String, in model: SorterModel) -> [String] {

@@ -6,6 +6,8 @@ struct Album: Identifiable, Equatable {
     let title: String
     var count: Int
     var cover: PHAsset?
+    /// False for albums synced from a computer, which apps can't change.
+    var isEditable = true
 
     /// Photos the user wants gone are collected in an ordinary album with this
     /// name. Deleting them is left to the user, in the Photos app.
@@ -38,7 +40,10 @@ enum PhotoStoreError: LocalizedError {
 /// album. Each change is read back, so a failed one is never shown as done.
 enum PhotoStore {
     struct Snapshot {
-        let unsorted: [PHAsset]
+        /// Every photo and video, newest first.
+        let items: [PHAsset]
+        /// The albums each item is in, by identifier. Unsorted items have no entry.
+        let memberships: [String: Set<String>]
         let albums: [Album]
         let groups: PhotoGroups
     }
@@ -48,7 +53,7 @@ enum PhotoStore {
     }
 
     private static func makeSnapshot() -> Snapshot {
-        var sortedIDs = Set<String>()
+        var memberships: [String: Set<String>] = [:]
         var albums: [Album] = []
 
         let collections = PHAssetCollection.fetchAssetCollections(
@@ -57,30 +62,29 @@ enum PhotoStore {
             // Being in a shared album doesn't mean the photo has been filed.
             guard collection.assetCollectionSubtype != .albumCloudShared else { return }
 
+            let albumID = collection.localIdentifier
             let assets = PHAsset.fetchAssets(in: collection, options: nil)
             assets.enumerateObjects { asset, _, _ in
-                sortedIDs.insert(asset.localIdentifier)
+                memberships[asset.localIdentifier, default: []].insert(albumID)
             }
-            if collection.canPerform(.addContent) {
-                albums.append(Album(
-                    id: collection.localIdentifier,
-                    title: collection.localizedTitle ?? "Untitled",
-                    count: assets.count,
-                    cover: assets.lastObject))
-            }
+            albums.append(Album(
+                id: albumID,
+                title: collection.localizedTitle ?? "Untitled",
+                count: assets.count,
+                cover: assets.lastObject,
+                isEditable: collection.canPerform(.addContent)))
         }
         albums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
 
-        var unsorted: [PHAsset] = []
+        var items: [PHAsset] = []
         var groups = PhotoGroups(now: Date())
         allItems().enumerateObjects { asset, _, _ in
-            let isSorted = sortedIDs.contains(asset.localIdentifier)
-            groups.add(date: asset.creationDate, isSorted: isSorted)
-            if !isSorted {
-                unsorted.append(asset)
-            }
+            items.append(asset)
+            groups.add(
+                date: asset.creationDate,
+                isSorted: memberships[asset.localIdentifier] != nil)
         }
-        return Snapshot(unsorted: unsorted, albums: albums, groups: groups)
+        return Snapshot(items: items, memberships: memberships, albums: albums, groups: groups)
     }
 
     private static let isPhotoOrVideo = NSPredicate(
@@ -128,16 +132,33 @@ enum PhotoStore {
         }
     }
 
-    /// Returns false if the item was already in the album.
-    static func add(photoID: String, toAlbum albumID: String) async throws -> Bool {
+    /// Adds an item at the end of an album, or at `index` to put it back where it
+    /// was. Returns false if the item was already in the album.
+    static func add(
+        photoID: String, toAlbum albumID: String, at index: Int? = nil
+    ) async throws -> Bool {
         let asset = try findPhoto(photoID)
         let collection = try findAlbum(albumID)
         if isItem(asset, inAlbum: albumID) { return false }
+        let contents = PHAsset.fetchAssets(in: collection, options: nil)
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetCollectionChangeRequest(for: collection)?.addAssets([asset] as NSArray)
+            if let index, index < contents.count {
+                PHAssetCollectionChangeRequest(for: collection, assets: contents)?
+                    .insertAssets([asset] as NSArray, at: IndexSet(integer: index))
+            } else {
+                PHAssetCollectionChangeRequest(for: collection)?.addAssets([asset] as NSArray)
+            }
         }
         guard isItem(asset, inAlbum: albumID) else { throw PhotoStoreError.notSaved }
         return true
+    }
+
+    /// Where an item is in an album, or nil if it isn't in it.
+    static func index(of photoID: String, inAlbum albumID: String) -> Int? {
+        let contents = items(inAlbum: albumID)
+        return (0..<contents.count).first {
+            contents.object(at: $0).localIdentifier == photoID
+        }
     }
 
     static func remove(photoIDs: [String], fromAlbum albumID: String) async throws {

@@ -7,13 +7,16 @@ struct SwipePager<EndPage: View>: View {
     let count: Int
     let position: Int
     let photo: (Int) -> PHAsset
+    /// Names the albums a photo is in, for a label on it.
+    var albumNames: (PHAsset) -> String? = { _ in nil }
     /// The photo flying to an album, if any.
     var filingID: String?
     var canChange = true
     /// False when something covers the pager, so videos stop.
     var isActive = true
     let onMove: (Int) -> Void
-    var onSwipeUp: (() async -> Void)?
+    /// Returns whether the photo moved. If not, it slides back.
+    var onSwipeUp: (() async -> Bool)?
     var onSwipeDown: (() async -> Void)?
     /// Shown after the last photo. Nil stops at the last photo instead.
     var endPage: (() -> EndPage)?
@@ -83,10 +86,14 @@ struct SwipePager<EndPage: View>: View {
     @ViewBuilder
     private func content(of page: Page) -> some View {
         if let asset = page.photo {
+            let names = albumNames(asset)
             MediaPage(
                 asset: asset,
-                label: "\(page.position + 1) of \(count)",
+                label: "\(page.position + 1) of \(count)" + (names.map { ", in \($0)" } ?? ""),
                 isActive: isActive && page.position == position)
+                .overlay(alignment: .topLeading) {
+                    if let names { albumLabel(names) }
+                }
                 .accessibilityAdjustableAction { direction in
                     switch direction {
                     case .increment: onMove(min(position + 1, lastPosition))
@@ -97,6 +104,23 @@ struct SwipePager<EndPage: View>: View {
         } else if let endPage {
             endPage()
         }
+    }
+
+    private func albumLabel(_ names: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark")
+                .font(.caption2.weight(.bold))
+                .foregroundColor(Theme.accent)
+            Text("In \(names)")
+                .font(.caption.weight(.medium))
+                .foregroundColor(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(Capsule().fill(.black.opacity(0.7)))
+        .padding(8)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -174,10 +198,12 @@ struct SwipePager<EndPage: View>: View {
             withAnimation(slide) { dragY = -height * 1.2 }
             Task {
                 try? await Task.sleep(nanoseconds: 180_000_000)
-                await onSwipeUp()
-                // If the change failed, this brings the photo back.
-                liftedID = nil
-                dragY = 0
+                if await onSwipeUp() {
+                    liftedID = nil
+                    dragY = 0
+                } else {
+                    withAnimation(slide) { dragY = 0 }
+                }
                 isLeaving = false
             }
         } else {

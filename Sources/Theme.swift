@@ -67,6 +67,53 @@ struct RowButtonStyle: ButtonStyle {
     }
 }
 
+/// Marks something as included: a check in a circle.
+struct Tick: View {
+    var systemImage = "checkmark"
+    var color = Theme.accent
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundColor(.white)
+            .frame(width: 20, height: 20)
+            .background(Circle().fill(color))
+            .accessibilityHidden(true)
+    }
+}
+
+/// A small labelled on/off switch, for rows that are too tight for a Toggle.
+struct CompactSwitch: View {
+    let title: String
+    let isOn: Bool
+    let onChange: (Bool) -> Void
+
+    var body: some View {
+        Button {
+            onChange(!isOn)
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                    .foregroundColor(isOn ? .primary : Theme.secondaryText)
+                Capsule()
+                    .fill(isOn ? Theme.accent : Theme.border)
+                    .frame(width: 34, height: 20)
+                    .overlay(alignment: isOn ? .trailing : .leading) {
+                        Circle()
+                            .fill(.white)
+                            .frame(width: 16, height: 16)
+                            .padding(2)
+                    }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
 struct ProgressBar: View {
     let fraction: Double
     var height: CGFloat = 6

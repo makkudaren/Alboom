@@ -1,9 +1,12 @@
 name: Build
 
-# Runs on every push, and can also be started by hand from the Actions tab.
+# Runs on every push that changes the app, and can also be started by hand from
+# the Actions tab. Changes to only the mockup or the docs don't need a build.
 on:
   push:
+    paths-ignore: ["mockup/**", "**.md"]
   pull_request:
+    paths-ignore: ["mockup/**", "**.md"]
   workflow_dispatch:
 
 jobs:
@@ -126,7 +129,11 @@ jobs:
           set -euo pipefail
           xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
           xcrun simctl launch --console-pty "$UDID" "$BUNDLE_ID" --self-test | tee self-test.log || true
-          grep -q "SELF-TEST PASSED" self-test.log
+          if ! grep -q "SELF-TEST PASSED" self-test.log; then
+            REASON=$(grep "SELF-TEST FAILED" self-test.log | head -1 | tr -d '\r' || true)
+            echo "::error::${REASON:-The self-test stopped without a result.}"
+            exit 1
+          fi
 
       - name: Upload AlbumSorter.ipa
         uses: actions/upload-artifact@v7

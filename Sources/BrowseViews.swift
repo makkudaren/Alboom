@@ -32,7 +32,7 @@ struct LibraryView: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                BrowsableGrid(photos: photos)
+                BrowsableGrid(photos: photos, albumNames: { model.albumNames(of: $0) })
                     .id(filter)
             }
         }
@@ -96,7 +96,7 @@ struct AlbumsView: View {
         .frame(maxWidth: .infinity)
         .background(Theme.page.ignoresSafeArea())
         .sheet(item: $opened) { album in
-            AlbumDetail(album: album)
+            AlbumDetail(model: model, album: album)
         }
         .alert("New album", isPresented: $isNamingAlbum) {
             TextField("Album name", text: $newAlbumTitle)
@@ -115,6 +115,7 @@ struct AlbumsView: View {
 }
 
 private struct AlbumDetail: View {
+    @ObservedObject var model: SorterModel
     let album: Album
     @Environment(\.dismiss) private var dismiss
     @State private var photos = PHFetchResult<PHAsset>()
@@ -133,7 +134,7 @@ private struct AlbumDetail: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                BrowsableGrid(photos: photos)
+                BrowsableGrid(photos: photos, albumNames: { model.albumNames(of: $0) })
             }
         }
         .background(Theme.page.ignoresSafeArea())

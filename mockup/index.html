@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Album Sorter mockup</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="phone" aria-label="Album Sorter">
+    <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="island"></span><span>100%</span></div>
+    <div id="screen"></div>
+    <nav id="tabs" aria-label="Tabs"></nav>
+    <div id="layers"></div>
+    <div id="toast" role="status"></div>
+  </main>
+
+  <!-- Only in the mockup, not part of the app. -->
+  <aside class="controls">
+    <h1>Mockup</h1>
+    <p>Refresh the page after a change. Everything resets, and nothing is saved.</p>
+    <label for="library">Library</label>
+    <select id="library">
+      <option value="sample">Sample, 600 items</option>
+      <option value="large">Large, 40,000 items</option>
+      <option value="empty">Empty</option>
+    </select>
+    <button type="button" id="pick">Use my own files</button>
+    <input type="file" id="files" accept="image/*,video/*" multiple hidden>
+    <button type="button" id="welcome">Show first launch</button>
+    <button type="button" id="reset">Reset</button>
+    <p class="note">Your own files stay in this browser tab. They aren't uploaded or changed.</p>
+  </aside>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -54,12 +54,7 @@ struct Thumbnail: View {
             }
             .overlay(alignment: .bottomLeading) {
                 if showsDuration, let asset, asset.mediaType == .video {
-                    Label(asset.durationText, systemImage: "video.fill")
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundColor(.white)
-                        .shadow(color: .black.opacity(0.8), radius: 2)
-                        .padding(4)
+                    DurationLabel(asset: asset)
                 }
             }
             .clipped()
@@ -77,6 +72,19 @@ struct Thumbnail: View {
         } else {
             loader.clear()
         }
+    }
+}
+
+struct DurationLabel: View {
+    let asset: PHAsset
+
+    var body: some View {
+        Label(asset.durationText, systemImage: "video.fill")
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .foregroundColor(.white)
+            .shadow(color: .black.opacity(0.8), radius: 2)
+            .padding(4)
     }
 }
 

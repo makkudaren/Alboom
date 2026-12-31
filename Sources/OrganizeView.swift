@@ -11,7 +11,7 @@ struct OrganizeView: View {
     /// Picked in a sheet and carried out once the sheet has closed, because
     /// alerts and animations can't show underneath it.
     private enum PendingAction {
-        case file(Album)
+        case tap(Album)
         case newAlbum
         case putBack(Set<String>)
     }
@@ -31,6 +31,7 @@ struct OrganizeView: View {
             infoRow
             photoArea
                 .padding(.bottom, 12)
+                .overlay(alignment: .bottom) { notice }
             albumStrip
         }
         .background(Theme.page.ignoresSafeArea())
@@ -43,10 +44,30 @@ struct OrganizeView: View {
             Button("Cancel", role: .cancel) {}
             Button("Create and add") {
                 let title = newAlbumTitle
-                fileCurrent { await model.fileIntoAlbum(titled: title) }
+                fileCurrent { await model.add(toAlbumTitled: title) }
             }
         } message: {
             Text("The current photo or video will be added to it.")
+        }
+    }
+
+    @ViewBuilder
+    private var notice: some View {
+        if let notice = model.notice {
+            Text(notice.text)
+                .font(.footnote.weight(.medium))
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .background(RoundedRectangle(cornerRadius: 8).fill(.black))
+                .padding(.bottom, 12)
+                .allowsHitTesting(false)
+                .task(id: notice.id) {
+                    UIAccessibility.post(notification: .announcement, argument: notice.text)
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    // A newer notice cancels this task and gets its own time.
+                    if !Task.isCancelled { model.notice = nil }
+                }
         }
     }
 
@@ -59,7 +80,7 @@ struct OrganizeView: View {
                 sheet = .groups
             } label: {
                 HStack(spacing: 6) {
-                    Text(model.group.title)
+                    Text(model.batchTitle)
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
@@ -134,12 +155,26 @@ struct OrganizeView: View {
                 }
                 .accessibilityLabel(model.isFavorite(photo) ? "Remove from favorites" : "Add to favorites")
 
-                Text(infoText(for: photo))
-                    .monospacedDigit()
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\((model.position + 1).formatted()) / \(model.queue.count.formatted())")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.primary)
+                    if let date = photo.creationDate {
+                        Text(date.formatted(date: .abbreviated, time: .omitted))
+                            .font(.caption2)
+                    }
+                }
+                .monospacedDigit()
+                .lineLimit(1)
             }
-            Spacer()
-            if !model.queue.isEmpty {
+            Spacer(minLength: 4)
+            if model.group.total > 0 {
+                CompactSwitch(title: "Include sorted", isOn: model.includeSorted) {
+                    model.setIncludeSorted($0)
+                }
+                .fixedSize()
+                .padding(.trailing, 10)
+
                 Button {
                     sheet = .batch
                 } label: {
@@ -157,24 +192,25 @@ struct OrganizeView: View {
         .frame(height: 44)
     }
 
-    private func infoText(for photo: PHAsset) -> String {
-        let place = "\((model.position + 1).formatted()) / \(model.queue.count.formatted())"
-        guard let date = photo.creationDate else { return place }
-        return "\(place) \u{00B7} \(date.formatted(date: .abbreviated, time: .omitted))"
-    }
-
     // MARK: - Photo
 
     @ViewBuilder
     private var photoArea: some View {
         if model.queue.isEmpty {
-            MessageView(
-                icon: "checkmark",
-                title: "Nothing left to sort here",
-                message: "Everything in this batch is in an album.",
-                actionTitle: "Choose something else"
-            ) {
-                sheet = .groups
+            VStack(spacing: 0) {
+                MessageView(
+                    icon: "checkmark",
+                    title: "Nothing left to sort here",
+                    message: "Everything in this batch is in an album.",
+                    actionTitle: "Choose something else"
+                ) {
+                    sheet = .groups
+                }
+                if model.group.total > 0 {
+                    Button("Show sorted ones") { model.setIncludeSorted(true) }
+                        .font(.footnote.weight(.medium))
+                        .frame(minHeight: 44)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -182,6 +218,7 @@ struct OrganizeView: View {
                 count: model.queue.count,
                 position: model.position,
                 photo: { [queue = model.queue] in queue[$0] },
+                albumNames: { model.albumNames(of: $0) },
                 filingID: filingID,
                 canChange: !model.isWorking && filingID == nil,
                 isActive: sheet == nil && model.tab == .organize,
@@ -197,7 +234,10 @@ struct OrganizeView: View {
         MessageView(
             icon: "tray",
             title: "You've reached the end",
-            message: "\(model.queue.count.formatted()) skipped in this batch. Swipe right to go back, or start again from the first one.",
+            message: (model.includeSorted
+                ? "You've gone through all \(model.queue.count.formatted())."
+                : "\(model.queue.count.formatted()) skipped in this batch.")
+                + " Swipe right to go back, or start again from the first one.",
             actionTitle: "Start again"
         ) {
             model.move(to: 0)
@@ -243,9 +283,17 @@ struct OrganizeView: View {
                 // Stays in place while the albums scroll.
                 stripButton("Delete", hint: "Moves this to the Delete album") {
                     stripIcon("trash", color: Theme.danger)
+                        .overlay(alignment: .bottomTrailing) {
+                            if isInDeleteAlbum { Tick(color: Theme.danger).padding(4) }
+                        }
                 } action: {
-                    fileCurrent { await model.moveToDeleteAlbum() }
+                    if isInDeleteAlbum, let album = model.deleteAlbum {
+                        tap(album)
+                    } else {
+                        fileCurrent { await model.moveToDeleteAlbum() }
+                    }
                 }
+                .accessibilityValue(isInDeleteAlbum ? "Contains this item" : "")
                 .padding(.leading, 8)
 
                 Theme.hairline.frame(width: 1, height: 56)
@@ -253,13 +301,17 @@ struct OrganizeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 0) {
                         ForEach(model.albums) { album in
-                            stripButton(album.title, hint: "Adds this to the album") {
-                                Thumbnail(asset: album.cover)
+                            let isChecked = model.current.map { model.isMember($0, of: album) } ?? false
+                            stripButton(
+                                album.title,
+                                hint: isChecked ? "Takes this out of the album" : "Adds this to the album"
+                            ) {
+                                AlbumCover(album: album, isChecked: isChecked)
                                     .frame(width: 48, height: 48)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                             } action: {
-                                fileCurrent { await model.file(into: album) }
+                                tap(album)
                             }
+                            .accessibilityValue(isChecked ? "Contains this item" : "")
                         }
                         stripButton("New album", hint: "Creates an album for this") {
                             stripIcon("plus", color: Theme.accent)
@@ -306,6 +358,26 @@ struct OrganizeView: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.pressed))
     }
 
+    private var isInDeleteAlbum: Bool {
+        model.current.map { model.isMember($0, of: model.deleteAlbum) } ?? false
+    }
+
+    /// The albums the current item is in.
+    private var checkedIDs: Set<String> {
+        guard let photo = model.current else { return [] }
+        return Set(model.albums.filter { model.isMember(photo, of: $0) }.map(\.id))
+    }
+
+    /// Adds the current item to an album, or takes it out if it's already there.
+    private func tap(_ album: Album) {
+        guard let photo = model.current else { return }
+        if model.isMember(photo, of: album) {
+            Task { await model.remove(from: album) }
+        } else {
+            fileCurrent { await model.add(to: album) }
+        }
+    }
+
     /// Shrinks the photo towards the albums, then files it.
     private func fileCurrent(_ change: @escaping () async -> Void) {
         guard filingID == nil, !model.isWorking, let photo = model.current else { return }
@@ -332,26 +404,13 @@ struct OrganizeView: View {
         case .groups:
             OverviewView(model: model, onClose: { self.sheet = nil })
         case .batch:
-            VStack(spacing: 0) {
-                ScreenHeader(
-                    title: model.group.title,
-                    subtitle: "\(model.queue.count.formatted()) left in this batch. Tap one to jump to it.",
-                    onClose: { self.sheet = nil })
-                PhotoGrid(
-                    count: model.queue.count,
-                    photo: { [queue = model.queue] in queue[$0] },
-                    highlighted: model.position
-                ) { index in
-                    model.move(to: index)
-                    self.sheet = nil
-                }
-            }
-            .background(Theme.page.ignoresSafeArea())
+            BatchView(model: model, onClose: { self.sheet = nil })
         case .albums:
             AlbumPicker(
                 albums: model.albums,
+                checkedIDs: checkedIDs,
                 onPick: { album in
-                    pending = .file(album)
+                    pending = .tap(album)
                     self.sheet = nil
                 },
                 onNew: {
@@ -374,8 +433,8 @@ struct OrganizeView: View {
         let action = pending
         pending = nil
         switch action {
-        case .file(let album):
-            fileCurrent { await model.file(into: album) }
+        case .tap(let album):
+            tap(album)
         case .newAlbum:
             nameNewAlbum()
         case .putBack(let ids):
@@ -388,6 +447,7 @@ struct OrganizeView: View {
 
 private struct AlbumPicker: View {
     let albums: [Album]
+    let checkedIDs: Set<String>
     let onPick: (Album) -> Void
     let onNew: () -> Void
     let onClose: () -> Void
@@ -396,7 +456,9 @@ private struct AlbumPicker: View {
         VStack(spacing: 0) {
             ScreenHeader(
                 title: "Sort to album",
-                subtitle: "Tap an album to add the current item",
+                subtitle: checkedIDs.isEmpty
+                    ? "Tap an album to add the current item"
+                    : "Tap to add. Tap a checked album to take it out.",
                 onClose: onClose)
             if albums.isEmpty {
                 MessageView(
@@ -407,7 +469,7 @@ private struct AlbumPicker: View {
                     action: onNew)
                     .frame(maxHeight: .infinity)
             } else {
-                AlbumGrid(albums: albums, onTap: onPick)
+                AlbumGrid(albums: albums, checkedIDs: checkedIDs, onTap: onPick)
                 Button(action: onNew) {
                     Label("New album", systemImage: "plus")
                         .frame(maxWidth: .infinity)
