@@ -79,13 +79,19 @@ jobs:
           xcrun simctl install "$UDID" build/sim/AlbumSorter.app
 
           mkdir -p screenshots
-          for mode in light dark; do
-            xcrun simctl ui "$UDID" appearance "$mode"
-            xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
-            xcrun simctl launch "$UDID" "$BUNDLE_ID"
-            sleep 5
-            xcrun simctl io "$UDID" screenshot "screenshots/home-$mode.png"
-          done
+          capture() {
+            for mode in light dark; do
+              xcrun simctl ui "$UDID" appearance "$mode"
+              xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+              xcrun simctl launch "$UDID" "$BUNDLE_ID"
+              sleep 5
+              xcrun simctl io "$UDID" screenshot "screenshots/$1-$mode.png"
+            done
+          }
+          capture welcome
+          # Skip the permission prompt. New simulators come with a few photos.
+          xcrun simctl privacy "$UDID" grant photos "$BUNDLE_ID"
+          capture sorter
           ls -l screenshots
 
       - name: Upload AlbumSorter.ipa
