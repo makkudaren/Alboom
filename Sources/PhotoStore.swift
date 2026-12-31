@@ -1,3 +1,4 @@
+import AVFoundation
 import Photos
 
 struct Album: Identifiable, Equatable {
@@ -18,11 +19,13 @@ struct Album: Identifiable, Equatable {
 enum PhotoStoreError: LocalizedError {
     case albumMissing
     case photoMissing
+    case notSaved
 
     var errorDescription: String? {
         switch self {
         case .albumMissing: return "That album no longer exists or can't be changed."
-        case .photoMissing: return "That photo is no longer in your library."
+        case .photoMissing: return "That item is no longer in your library."
+        case .notSaved: return "Photos didn't save that change. Your photos and videos are not affected. Try again."
         }
     }
 }
@@ -30,7 +33,9 @@ enum PhotoStoreError: LocalizedError {
 /// All reads and writes to the photo library.
 ///
 /// Kept off the main actor because Photos runs change blocks on its own queue.
-/// Nothing here deletes a photo: `remove` only takes photos out of an album.
+/// The only changes made are album membership, new albums and favorites. Photos
+/// and videos are never deleted or edited: `remove` only takes them out of an
+/// album. Each change is read back, so a failed one is never shown as done.
 enum PhotoStore {
     struct Snapshot {
         let unsorted: [PHAsset]
@@ -68,7 +73,7 @@ enum PhotoStore {
 
         var unsorted: [PHAsset] = []
         var groups = PhotoGroups(now: Date())
-        allPhotos().enumerateObjects { asset, _, _ in
+        allItems().enumerateObjects { asset, _, _ in
             let isSorted = sortedIDs.contains(asset.localIdentifier)
             groups.add(date: asset.creationDate, isSorted: isSorted)
             if !isSorted {
@@ -78,37 +83,61 @@ enum PhotoStore {
         return Snapshot(unsorted: unsorted, albums: albums, groups: groups)
     }
 
-    /// Every photo, newest first.
-    static func allPhotos() -> PHFetchResult<PHAsset> {
-        PHAsset.fetchAssets(with: .image, options: newestFirst())
+    private static let isPhotoOrVideo = NSPredicate(
+        format: "mediaType == %d || mediaType == %d",
+        PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+
+    /// Every photo and video, newest first.
+    static func allItems() -> PHFetchResult<PHAsset> {
+        PHAsset.fetchAssets(with: newestFirst(matching: isPhotoOrVideo))
+    }
+
+    static func videos() -> PHFetchResult<PHAsset> {
+        PHAsset.fetchAssets(with: .video, options: newestFirst())
     }
 
     static func favorites() -> PHFetchResult<PHAsset> {
-        let options = newestFirst()
-        options.predicate = NSPredicate(format: "favorite == YES")
-        return PHAsset.fetchAssets(with: .image, options: options)
+        let isFavorite = NSPredicate(format: "favorite == YES")
+        return PHAsset.fetchAssets(with: newestFirst(matching: NSCompoundPredicate(
+            andPredicateWithSubpredicates: [isPhotoOrVideo, isFavorite])))
     }
 
-    /// Photos in an album, in the album's own order.
-    static func photos(inAlbum id: String) -> PHFetchResult<PHAsset> {
+    /// Everything in an album, in the album's own order.
+    static func items(inAlbum id: String) -> PHFetchResult<PHAsset> {
         guard let collection = PHAssetCollection.fetchAssetCollections(
             withLocalIdentifiers: [id], options: nil).firstObject
         else { return PHFetchResult<PHAsset>() }
         return PHAsset.fetchAssets(in: collection, options: nil)
     }
 
-    private static func newestFirst() -> PHFetchOptions {
+    private static func newestFirst(matching predicate: NSPredicate? = nil) -> PHFetchOptions {
         let options = PHFetchOptions()
+        options.predicate = predicate
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         return options
     }
 
-    static func add(photoID: String, toAlbum albumID: String) async throws {
+    /// Opens a video for playing. Returns nil if it can't be loaded.
+    static func playerItem(for asset: PHAsset) async -> AVPlayerItem? {
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        return await withCheckedContinuation { continuation in
+            PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+                continuation.resume(returning: item)
+            }
+        }
+    }
+
+    /// Returns false if the item was already in the album.
+    static func add(photoID: String, toAlbum albumID: String) async throws -> Bool {
         let asset = try findPhoto(photoID)
         let collection = try findAlbum(albumID)
+        if isItem(asset, inAlbum: albumID) { return false }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest(for: collection)?.addAssets([asset] as NSArray)
         }
+        guard isItem(asset, inAlbum: albumID) else { throw PhotoStoreError.notSaved }
+        return true
     }
 
     static func remove(photoIDs: [String], fromAlbum albumID: String) async throws {
@@ -117,12 +146,21 @@ enum PhotoStore {
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest(for: collection)?.removeAssets(assets)
         }
+        let removedIDs = Set(photoIDs)
+        let remaining = items(inAlbum: albumID)
+        for index in 0..<remaining.count
+        where removedIDs.contains(remaining.object(at: index).localIdentifier) {
+            throw PhotoStoreError.notSaved
+        }
     }
 
     static func setFavorite(_ isFavorite: Bool, photoID: String) async throws {
         let asset = try findPhoto(photoID)
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest(for: asset).isFavorite = isFavorite
+        }
+        guard try findPhoto(photoID).isFavorite == isFavorite else {
+            throw PhotoStoreError.notSaved
         }
     }
 
@@ -138,6 +176,9 @@ enum PhotoStore {
             }
             created.id = request.placeholderForCreatedAssetCollection.localIdentifier
         }
+        if let asset, !isItem(asset, inAlbum: created.id) {
+            throw PhotoStoreError.notSaved
+        }
         return created.id
     }
 
@@ -145,6 +186,12 @@ enum PhotoStore {
     /// before `performChanges` returns.
     private final class CreatedAlbum: @unchecked Sendable {
         var id = ""
+    }
+
+    private static func isItem(_ asset: PHAsset, inAlbum id: String) -> Bool {
+        let albums = PHAssetCollection.fetchAssetCollectionsContaining(
+            asset, with: .album, options: nil)
+        return (0..<albums.count).contains { albums.object(at: $0).localIdentifier == id }
     }
 
     private static func findPhoto(_ id: String) throws -> PHAsset {

@@ -1,7 +1,7 @@
 import Photos
 import SwiftUI
 
-/// The main screen: swipe through the batch, tap an album to file a photo.
+/// The main screen: swipe through the batch, tap an album to file an item.
 struct OrganizeView: View {
     private enum Sheet: String, Identifiable {
         case groups, batch, albums, deleteAlbum
@@ -46,33 +46,22 @@ struct OrganizeView: View {
                 fileCurrent { await model.fileIntoAlbum(titled: title) }
             }
         } message: {
-            Text("The current photo will be added to it.")
+            Text("The current photo or video will be added to it.")
         }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        HStack {
-            Button {
-                Task { await model.undo() }
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .disabled(!model.canUndo)
-            .opacity(model.canUndo ? 1 : 0.4)
-            .accessibilityLabel("Undo")
-
-            Spacer()
-
+        // Layered, so the pill stays centred whatever is beside it.
+        ZStack {
             Button {
                 sheet = .groups
             } label: {
                 HStack(spacing: 6) {
                     Text(model.group.title)
                         .font(.footnote.weight(.semibold))
+                        .lineLimit(1)
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
                 }
@@ -81,19 +70,36 @@ struct OrganizeView: View {
                 .background(Capsule().fill(Theme.pressed))
                 .frame(minHeight: 44)
             }
-            .accessibilityHint("Choose which photos to sort")
+            .accessibilityHint("Choose what to sort")
+            .padding(.horizontal, 76)
 
-            Spacer()
-
-            Button {
-                sheet = .deleteAlbum
-            } label: {
-                Image(systemName: "trash")
-                    .frame(width: 44, height: 44)
-                    .overlay(alignment: .topTrailing) { deleteBadge }
+            HStack {
+                Button {
+                    model.tab = .home
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.footnote.weight(.semibold))
+                        Text("Home")
+                            .font(.footnote.weight(.medium))
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Back to home")
+
+                Spacer()
+
+                Button {
+                    sheet = .deleteAlbum
+                } label: {
+                    Image(systemName: "trash")
+                        .frame(width: 44, height: 44)
+                        .overlay(alignment: .topTrailing) { deleteBadge }
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Delete album, \(model.deleteCount) items")
             }
-            .accessibilityLabel("Delete album, \(model.deleteCount) photos")
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
@@ -165,8 +171,8 @@ struct OrganizeView: View {
             MessageView(
                 icon: "checkmark",
                 title: "Nothing left to sort here",
-                message: "Every photo in this batch is in an album.",
-                actionTitle: "Choose other photos"
+                message: "Everything in this batch is in an album.",
+                actionTitle: "Choose something else"
             ) {
                 sheet = .groups
             }
@@ -178,6 +184,7 @@ struct OrganizeView: View {
                 photo: { [queue = model.queue] in queue[$0] },
                 filingID: filingID,
                 canChange: !model.isWorking && filingID == nil,
+                isActive: sheet == nil && model.tab == .organize,
                 onMove: { model.move(to: $0) },
                 onSwipeUp: { await model.moveToDeleteAlbum() },
                 onSwipeDown: { await model.toggleFavorite() },
@@ -207,6 +214,19 @@ struct OrganizeView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button {
+                    Task { await model.undo() }
+                } label: {
+                    Label("Undo", systemImage: "arrow.uturn.backward")
+                        .font(.caption)
+                        .foregroundColor(.primary)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!model.canUndo)
+                .opacity(model.canUndo ? 1 : 0.4)
+                .padding(.trailing, 16)
+
+                Button {
                     sheet = .albums
                 } label: {
                     Label("Grid", systemImage: "square.grid.2x2")
@@ -221,7 +241,7 @@ struct OrganizeView: View {
 
             HStack(spacing: 0) {
                 // Stays in place while the albums scroll.
-                stripButton("Delete", hint: "Moves the photo to the Delete album") {
+                stripButton("Delete", hint: "Moves this to the Delete album") {
                     stripIcon("trash", color: Theme.danger)
                 } action: {
                     fileCurrent { await model.moveToDeleteAlbum() }
@@ -233,7 +253,7 @@ struct OrganizeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 0) {
                         ForEach(model.albums) { album in
-                            stripButton(album.title, hint: "Adds the photo to this album") {
+                            stripButton(album.title, hint: "Adds this to the album") {
                                 Thumbnail(asset: album.cover)
                                     .frame(width: 48, height: 48)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -241,7 +261,7 @@ struct OrganizeView: View {
                                 fileCurrent { await model.file(into: album) }
                             }
                         }
-                        stripButton("New album", hint: "Creates an album for the photo") {
+                        stripButton("New album", hint: "Creates an album for this") {
                             stripIcon("plus", color: Theme.accent)
                         } action: {
                             nameNewAlbum()
@@ -376,13 +396,13 @@ private struct AlbumPicker: View {
         VStack(spacing: 0) {
             ScreenHeader(
                 title: "Sort to album",
-                subtitle: "Tap an album to add the current photo",
+                subtitle: "Tap an album to add the current item",
                 onClose: onClose)
             if albums.isEmpty {
                 MessageView(
                     icon: "folder",
                     title: "No albums yet",
-                    message: "Create one to file the current photo.",
+                    message: "Create one to file the current item.",
                     actionTitle: "New album",
                     action: onNew)
                     .frame(maxHeight: .infinity)

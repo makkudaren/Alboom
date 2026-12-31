@@ -1,7 +1,7 @@
 import Photos
 import SwiftUI
 
-/// The photos waiting in the Delete album. They can be put back here, but only
+/// The photos and videos waiting in the Delete album. They can be put back here, but only
 /// deleted in the Photos app.
 struct DeleteAlbumView: View {
     let albumID: String?
@@ -16,13 +16,13 @@ struct DeleteAlbumView: View {
         VStack(spacing: 0) {
             ScreenHeader(
                 title: "Delete album",
-                subtitle: photos.count == 1 ? "1 photo" : "\(photos.count.formatted()) photos",
+                subtitle: photos.count == 1 ? "1 item" : "\(photos.count.formatted()) items",
                 onClose: onClose)
             if photos.count == 0 {
                 VStack(spacing: 8) {
                     Text("Nothing to delete")
                         .font(.subheadline.weight(.semibold))
-                    Text("Swipe a photo up to put it here. It stays in your library until you delete it yourself.")
+                    Text("Swipe a photo or video up to put it here. It stays in your library until you delete it yourself.")
                         .font(.footnote)
                         .foregroundColor(Theme.secondaryText)
                 }
@@ -42,7 +42,7 @@ struct DeleteAlbumView: View {
         .frame(maxWidth: .infinity)
         .background(Theme.page.ignoresSafeArea())
         .onAppear {
-            if let albumID { photos = PhotoStore.photos(inAlbum: albumID) }
+            if let albumID { photos = PhotoStore.items(inAlbum: albumID) }
         }
     }
 

@@ -10,6 +10,8 @@ struct SwipePager<EndPage: View>: View {
     /// The photo flying to an album, if any.
     var filingID: String?
     var canChange = true
+    /// False when something covers the pager, so videos stop.
+    var isActive = true
     let onMove: (Int) -> Void
     var onSwipeUp: (() async -> Void)?
     var onSwipeDown: (() async -> Void)?
@@ -81,9 +83,10 @@ struct SwipePager<EndPage: View>: View {
     @ViewBuilder
     private func content(of page: Page) -> some View {
         if let asset = page.photo {
-            PhotoView(asset: asset)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Photo \(page.position + 1) of \(count)")
+            MediaPage(
+                asset: asset,
+                label: "\(page.position + 1) of \(count)",
+                isActive: isActive && page.position == position)
                 .accessibilityAdjustableAction { direction in
                     switch direction {
                     case .increment: onMove(min(position + 1, lastPosition))

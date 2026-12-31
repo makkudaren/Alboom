@@ -27,7 +27,12 @@ struct RootView: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.page.ignoresSafeArea())
-            .task { await model.reload() }
+            .task {
+                await model.reload()
+                #if targetEnvironment(simulator)
+                if SelfTest.isRequested { await SelfTest.run(model) }
+                #endif
+            }
             .alert("Something went wrong", isPresented: $model.isShowingError) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -39,13 +44,13 @@ struct RootView: View {
     private var content: some View {
         switch model.phase {
         case .loading:
-            ProgressView("Counting your photos")
+            ProgressView("Counting your photos and videos")
                 .font(.footnote)
         case .needsPermission:
             MessageView(
                 icon: "photo.on.rectangle.angled",
                 title: "Sort your photos into albums",
-                message: "Swipe through the photos that aren't in an album yet, and tap an album to file each one. Your photos stay in your library, and the app never deletes them.",
+                message: "Swipe through the photos and videos that aren't in an album yet, and tap an album to file each one. The app never deletes or edits them.",
                 actionTitle: "Allow photo access"
             ) {
                 Task { await model.requestAccess() }
@@ -70,6 +75,9 @@ struct RootView: View {
 
     private var tabs: some View {
         TabView(selection: $model.tab) {
+            OverviewView(model: model)
+                .tabItem { Label("Home", systemImage: "house") }
+                .tag(SorterModel.Tab.home)
             OrganizeView(model: model)
                 .tabItem { Label("Organize", systemImage: "rectangle.stack") }
                 .tag(SorterModel.Tab.organize)
@@ -79,9 +87,6 @@ struct RootView: View {
             AlbumsView(model: model)
                 .tabItem { Label("Albums", systemImage: "folder") }
                 .tag(SorterModel.Tab.albums)
-            OverviewView(model: model)
-                .tabItem { Label("Progress", systemImage: "chart.bar") }
-                .tag(SorterModel.Tab.progress)
         }
     }
 }

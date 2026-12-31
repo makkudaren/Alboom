@@ -11,7 +11,7 @@ final class SorterModel: ObservableObject {
     }
 
     enum Tab: String {
-        case organize, photos, albums, progress
+        case home, organize, photos, albums
     }
 
     private enum Step {
@@ -19,7 +19,7 @@ final class SorterModel: ObservableObject {
         case favorited(PHAsset, wasFavorite: Bool)
     }
 
-    @Published var tab = Tab.organize
+    @Published var tab = Tab.home
     @Published private(set) var phase: Phase = .loading
 
     /// The batch being sorted: the unsorted photos of the open group.
@@ -61,7 +61,7 @@ final class SorterModel: ObservableObject {
         #if targetEnvironment(simulator)
         // Lets the build take a screenshot of each tab, e.g. "--tab=albums".
         for argument in ProcessInfo.processInfo.arguments where argument.hasPrefix("--tab=") {
-            tab = Tab(rawValue: String(argument.dropFirst("--tab=".count))) ?? .organize
+            tab = Tab(rawValue: String(argument.dropFirst("--tab=".count))) ?? .home
         }
         #endif
     }
@@ -124,8 +124,9 @@ final class SorterModel: ObservableObject {
     func file(into album: Album) async {
         guard let photo = current else { return }
         await perform {
-            try await PhotoStore.add(photoID: photo.localIdentifier, toAlbum: album.id)
-            self.finish(photo, albumID: album.id)
+            let isNew = try await PhotoStore.add(
+                photoID: photo.localIdentifier, toAlbum: album.id)
+            self.finish(photo, albumID: album.id, isNew: isNew)
         }
     }
 
@@ -141,7 +142,7 @@ final class SorterModel: ObservableObject {
             let id = try await PhotoStore.createAlbum(
                 titled: title, photoID: photo.localIdentifier)
             self.insertAlbum(id: id, title: title)
-            self.finish(photo, albumID: id)
+            self.finish(photo, albumID: id, isNew: true)
         }
     }
 
@@ -227,9 +228,11 @@ final class SorterModel: ObservableObject {
         }
     }
 
-    private func finish(_ photo: PHAsset, albumID: String) {
+    /// `isNew` is false if the photo turned out to be in the album already. Undo
+    /// isn't offered then, because it would take out something the user put there.
+    private func finish(_ photo: PHAsset, albumID: String, isNew: Bool) {
         filedIDs.insert(photo.localIdentifier)
-        updateAlbum(albumID, countBy: 1)
+        updateAlbum(albumID, countBy: isNew ? 1 : 0)
         groups.changeSorted(date: photo.creationDate, by: 1)
         goal.change(by: 1)
 
@@ -237,7 +240,9 @@ final class SorterModel: ObservableObject {
         guard let index = queue.firstIndex(of: photo) else { return }
         queue.remove(at: index)
         if index < position { position -= 1 }
-        history.append(.filed(photo, albumID: albumID, position: index))
+        if isNew {
+            history.append(.filed(photo, albumID: albumID, position: index))
+        }
     }
 
     /// Makes a photo the current one, adding it back to the batch if needed.
@@ -276,6 +281,6 @@ final class SorterModel: ObservableObject {
     private func updateAlbum(_ id: String, countBy amount: Int) {
         guard let index = allAlbums.firstIndex(where: { $0.id == id }) else { return }
         allAlbums[index].count += amount
-        allAlbums[index].cover = PhotoStore.photos(inAlbum: id).lastObject
+        allAlbums[index].cover = PhotoStore.items(inAlbum: id).lastObject
     }
 }

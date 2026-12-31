@@ -1,10 +1,11 @@
 import Photos
 import SwiftUI
 
-/// The Photos tab: the whole library or only favorites.
+/// The Photos tab: the whole library, only videos or only favorites.
 struct LibraryView: View {
     private enum Filter: String, CaseIterable {
         case timeline = "Timeline"
+        case videos = "Videos"
         case favorites = "Favorites"
     }
 
@@ -16,7 +17,7 @@ struct LibraryView: View {
         VStack(spacing: 0) {
             ScreenHeader(
                 title: "Photos",
-                subtitle: photos.count == 1 ? "1 photo" : "\(photos.count.formatted()) photos")
+                subtitle: photos.count == 1 ? "1 item" : "\(photos.count.formatted()) items")
             Picker("Show", selection: $filter) {
                 ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
             }
@@ -24,9 +25,7 @@ struct LibraryView: View {
             .padding(12)
 
             if photos.count == 0 {
-                Text(filter == .timeline
-                    ? "Photos you take or save will show up here."
-                    : "Pull a photo down while sorting to make it a favorite.")
+                Text(emptyText)
                     .font(.footnote)
                     .foregroundColor(Theme.secondaryText)
                     .multilineTextAlignment(.center)
@@ -44,7 +43,19 @@ struct LibraryView: View {
     }
 
     private func fetch() {
-        photos = filter == .timeline ? PhotoStore.allPhotos() : PhotoStore.favorites()
+        switch filter {
+        case .timeline: photos = PhotoStore.allItems()
+        case .videos: photos = PhotoStore.videos()
+        case .favorites: photos = PhotoStore.favorites()
+        }
+    }
+
+    private var emptyText: String {
+        switch filter {
+        case .timeline: return "Photos and videos you take or save will show up here."
+        case .videos: return "Videos you take or save will show up here."
+        case .favorites: return "Pull a photo or video down while sorting to make it a favorite."
+        }
     }
 }
 
@@ -115,7 +126,7 @@ private struct AlbumDetail: View {
                 subtitle: photos.count == 1 ? "1 item" : "\(photos.count.formatted()) items",
                 onClose: { dismiss() })
             if photos.count == 0 {
-                Text("This album is empty. Add photos to it from the Organize tab.")
+                Text("This album is empty. Add to it from the Organize tab.")
                     .font(.footnote)
                     .foregroundColor(Theme.secondaryText)
                     .multilineTextAlignment(.center)
@@ -126,6 +137,6 @@ private struct AlbumDetail: View {
             }
         }
         .background(Theme.page.ignoresSafeArea())
-        .onAppear { photos = PhotoStore.photos(inAlbum: album.id) }
+        .onAppear { photos = PhotoStore.items(inAlbum: album.id) }
     }
 }

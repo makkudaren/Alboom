@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Progress for the whole library, and the periods to sort by. Used as a tab
-/// and as the sheet for choosing a batch.
+/// The home tab: progress, the daily goal and what to sort. Also the sheet for
+/// switching to another batch while sorting.
 struct OverviewView: View {
     private enum Span: String, CaseIterable {
         case months = "Months"
@@ -15,15 +15,15 @@ struct OverviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(
-                title: onClose == nil ? "Progress" : "Choose photos",
-                subtitle: "Pick a period to sort",
+                title: onClose == nil ? "Album Sorter" : "Choose what to sort",
+                subtitle: onClose == nil ? "Your progress, and what to sort next" : "Pick a period",
                 onClose: onClose)
 
             if model.groups.everything.total == 0 {
                 MessageView(
                     icon: "photo",
-                    title: "No photos yet",
-                    message: "Photos you take or save will show up here.",
+                    title: "Nothing to sort yet",
+                    message: "Photos and videos you take or save will show up here.",
                     actionTitle: "Check again"
                 ) {
                     Task { await model.reload() }
@@ -169,9 +169,9 @@ struct OverviewView: View {
         // Rounded down, so 100% only shows when nothing is left.
         let percent = Int(group.fraction * 100)
         if percent == 0 && group.sorted > 0 {
-            return "Less than 1% of your photos are sorted"
+            return "Less than 1% of your library is sorted"
         }
-        return "\(percent)% of your photos are sorted"
+        return "\(percent)% of your library is sorted"
     }
 }
 
@@ -213,7 +213,7 @@ private struct GroupRow: View {
     }
 
     private var status: String {
-        if group.total == 0 { return "No photos" }
+        if group.total == 0 { return "Nothing here" }
         if group.unsorted == 0 { return "All \(group.total.formatted()) sorted" }
         return "\(group.sorted.formatted()) of \(group.total.formatted())"
     }

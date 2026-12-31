@@ -13,12 +13,23 @@ jobs:
 
     steps:
       - name: Get the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Show Xcode and SDK versions
         run: |
           xcodebuild -version
           echo "iPhone SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      # The app may only change albums and favorites. This stops the build if
+      # code that can delete, edit or import photos and videos is ever added.
+      - name: Check that nothing can delete or edit photos
+        run: |
+          set -euo pipefail
+          FORBIDDEN='deleteAssets|deleteAssetCollections|deleteCollectionLists|contentEditingOutput|ContentEditingOutput|requestContentEditingInput|revertAssetContentToOriginal|creationRequestForAsset[^C]|PHAssetCreationRequest|\.isHidden *='
+          if grep -nE "$FORBIDDEN" Sources/*.swift; then
+            echo "::error::Found code that can delete, edit or import photos."
+            exit 1
+          fi
 
       # 1. Real-iPhone build -> unsigned AlbumSorter.ipa
       - name: Build for iPhone (unsigned .ipa)
@@ -78,6 +89,18 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl status_bar "$UDID" override --time "9:41" \
             --batteryState charged --batteryLevel 100 || true
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          echo "BUNDLE_ID=$BUNDLE_ID" >> "$GITHUB_ENV"
+
+          # New simulators only have photos, so record a short video to add.
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force build/sample.mp4 &
+          RECORDER=$!
+          sleep 5
+          kill -INT "$RECORDER" || true
+          wait "$RECORDER" || true
+          xcrun simctl addmedia "$UDID" build/sample.mp4 \
+            || echo "::warning::No sample video, so videos weren't tested."
+
           xcrun simctl install "$UDID" build/sim/AlbumSorter.app
 
           mkdir -p screenshots
@@ -91,13 +114,22 @@ jobs:
           capture welcome
           # Skip the permission prompt. New simulators come with a few photos.
           xcrun simctl privacy "$UDID" grant photos "$BUNDLE_ID"
-          for tab in organize photos albums progress; do
+          for tab in home organize photos albums; do
             capture "$tab"
           done
           ls -l screenshots
 
+      # 4. Sort, undo and put back real items, then compare every original file
+      - name: Check that sorting leaves the files unchanged
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+          xcrun simctl launch --console-pty "$UDID" "$BUNDLE_ID" --self-test | tee self-test.log || true
+          grep -q "SELF-TEST PASSED" self-test.log
+
       - name: Upload AlbumSorter.ipa
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AlbumSorter-ipa
           path: AlbumSorter.ipa
@@ -113,7 +145,7 @@ jobs:
 
       - name: Upload screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: screenshots
           path: screenshots/

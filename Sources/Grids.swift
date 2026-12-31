@@ -1,7 +1,7 @@
 import Photos
 import SwiftUI
 
-/// A grid of square photos, four across. Takes a lookup instead of an array so
+/// A grid of square previews, four across. Takes a lookup instead of an array so
 /// a library of any size can be shown without copying it.
 struct PhotoGrid: View {
     let count: Int
@@ -34,7 +34,7 @@ struct PhotoGrid: View {
         return Button {
             onTap(index)
         } label: {
-            Thumbnail(asset: asset)
+            Thumbnail(asset: asset, showsDuration: true)
                 .overlay {
                     if index == highlighted || isSelected {
                         Rectangle().strokeBorder(Theme.accent, lineWidth: 3)
@@ -49,7 +49,7 @@ struct PhotoGrid: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Photo \(index + 1)")
+        .accessibilityLabel("\(asset.mediaType == .video ? "Video" : "Photo") \(index + 1)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

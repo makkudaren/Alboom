@@ -1,7 +1,7 @@
 import Photos
 import SwiftUI
 
-/// Shows one whole photo, starting with a quick preview while the full version
+/// Shows one whole photo, or a still from a video, starting with a quick preview while the full version
 /// loads or downloads from iCloud.
 struct PhotoView: View {
     let asset: PHAsset
@@ -18,7 +18,7 @@ struct PhotoView: View {
                         .scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 } else if loader.failed {
-                    Text("This photo couldn't be loaded. If it's stored in iCloud, check your connection.")
+                    Text("This couldn't be loaded. If it's stored in iCloud, check your connection.")
                         .font(.footnote)
                         .foregroundColor(Theme.secondaryText)
                         .multilineTextAlignment(.center)
@@ -35,6 +35,8 @@ struct PhotoView: View {
 /// A square, cropped preview. Fills the width it's given.
 struct Thumbnail: View {
     let asset: PHAsset?
+    /// Marks videos with their length.
+    var showsDuration = false
     @StateObject private var loader = PhotoLoader()
 
     var body: some View {
@@ -48,6 +50,16 @@ struct Thumbnail: View {
                 } else if asset == nil {
                     Image(systemName: "photo")
                         .foregroundColor(Theme.secondaryText)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if showsDuration, let asset, asset.mediaType == .video {
+                    Label(asset.durationText, systemImage: "video.fill")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                        .shadow(color: .black.opacity(0.8), radius: 2)
+                        .padding(4)
                 }
             }
             .clipped()
