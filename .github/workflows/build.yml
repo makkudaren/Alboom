@@ -1,0 +1,104 @@
+name: Build
+
+# Runs on every push, and can also be started by hand from the Actions tab.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and SDK versions
+        run: |
+          xcodebuild -version
+          echo "iPhone SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      # 1. Real-iPhone build -> unsigned AlbumSorter.ipa
+      - name: Build for iPhone (unsigned .ipa)
+        run: |
+          set -euo pipefail
+          APP=build/device/Payload/AlbumSorter.app
+          mkdir -p "$APP"
+          xcrun --sdk iphoneos swiftc \
+            -target arm64-apple-ios16.0 \
+            -parse-as-library -O \
+            Sources/*.swift \
+            -o "$APP/AlbumSorter"
+          cp Info.plist "$APP/Info.plist"
+          printf 'APPL????' > "$APP/PkgInfo"
+          plutil -lint "$APP/Info.plist"
+          (cd build/device && zip -qr ../../AlbumSorter.ipa Payload)
+          ls -l AlbumSorter.ipa
+
+      # 2. Simulator build (same code, compiled for the simulator)
+      - name: Build for simulator
+        run: |
+          set -euo pipefail
+          APP=build/sim/AlbumSorter.app
+          mkdir -p "$APP"
+          xcrun --sdk iphonesimulator swiftc \
+            -target arm64-apple-ios16.0-simulator \
+            -parse-as-library -Onone \
+            Sources/*.swift \
+            -o "$APP/AlbumSorter"
+          cp Info.plist "$APP/Info.plist"
+          plutil -replace CFBundleSupportedPlatforms -json '["iPhoneSimulator"]' "$APP/Info.plist"
+          codesign --force --sign - "$APP"
+
+      # 3. Run it in an iPhone simulator and take light + dark screenshots
+      - name: Take simulator screenshots
+        run: |
+          set -euo pipefail
+          BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw Info.plist)
+
+          # Pick an iPhone on the newest installed iOS runtime.
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ios = sorted((rt for rt in devices if ".iOS-" in rt),
+                       key=lambda rt: [int(p) for p in rt.split(".iOS-")[1].split("-")])
+          for rt in reversed(ios):
+              phones = [d for d in devices[rt] if d["name"].startswith("iPhone")]
+              if phones:
+                  print(phones[0]["udid"]); break
+          ')
+          echo "Using simulator: $UDID"
+          xcrun simctl list devices | grep "$UDID"
+
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" \
+            --batteryState charged --batteryLevel 100 || true
+          xcrun simctl install "$UDID" build/sim/AlbumSorter.app
+
+          mkdir -p screenshots
+          for mode in light dark; do
+            xcrun simctl ui "$UDID" appearance "$mode"
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+            xcrun simctl launch "$UDID" "$BUNDLE_ID"
+            sleep 5
+            xcrun simctl io "$UDID" screenshot "screenshots/home-$mode.png"
+          done
+          ls -l screenshots
+
+      - name: Upload AlbumSorter.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlbumSorter-ipa
+          path: AlbumSorter.ipa
+          if-no-files-found: error
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/
+          if-no-files-found: warn

@@ -1,0 +1,15 @@
+# Build output (made by GitHub Actions, never committed)
+build/
+*.ipa
+screenshots/
+
+# Never commit personal photos
+*.jpg
+*.jpeg
+*.heic
+*.png
+*.mov
+
+# System files
+.DS_Store
+Thumbs.db
