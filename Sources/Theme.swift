@@ -1,19 +1,15 @@
 import SwiftUI
 
+/// The app is always dark, so that photos stand out. Info.plist sets this too.
 enum Theme {
     static let accent = Color(uiColor: UIColor(hex: 0x0D99FF))
-    static let page = dynamic(light: 0xF5F5F5, dark: 0x1E1E1E)
-    static let surface = dynamic(light: 0xFFFFFF, dark: 0x2C2C2C)
-    static let pressed = dynamic(light: 0xF0F0F0, dark: 0x383838)
-    static let hairline = dynamic(light: 0xE6E6E6, dark: 0x444444)
-    static let border = dynamic(light: 0xD9D9D9, dark: 0x545454)
-    static let secondaryText = dynamic(light: 0x6B6B6B, dark: 0xB3B3B3)
-
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(uiColor: UIColor { traits in
-            UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light)
-        })
-    }
+    static let danger = Color(uiColor: UIColor(hex: 0xF24822))
+    static let page = Color(uiColor: UIColor(hex: 0x141414))
+    static let surface = Color(uiColor: UIColor(hex: 0x1E1E1E))
+    static let pressed = Color(uiColor: UIColor(hex: 0x2C2C2C))
+    static let hairline = Color(uiColor: UIColor(hex: 0x383838))
+    static let border = Color(uiColor: UIColor(hex: 0x545454))
+    static let secondaryText = Color(uiColor: UIColor(hex: 0xB3B3B3))
 }
 
 private extension UIColor {
@@ -89,22 +85,14 @@ struct ProgressBar: View {
     }
 }
 
-/// The bar at the top of each screen, with an optional back button.
+/// The bar at the top of a screen, with a Done button when it's a sheet.
 struct ScreenHeader: View {
     let title: String
     let subtitle: String
-    var onBack: (() -> Void)?
+    var onClose: (() -> Void)?
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let onBack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Back to overview")
-            }
+        HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -115,10 +103,16 @@ struct ScreenHeader: View {
                     .monospacedDigit()
             }
             .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let onClose {
+                Button("Done", action: onClose)
+                    .font(.footnote.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-        .padding(.leading, onBack == nil ? 16 : 4)
-        .padding(.trailing, 16)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
         .background(Theme.surface.ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) { Theme.hairline.frame(height: 1) }
     }

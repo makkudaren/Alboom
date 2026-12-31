@@ -4,6 +4,15 @@ struct Album: Identifiable, Equatable {
     let id: String
     let title: String
     var count: Int
+    var cover: PHAsset?
+
+    /// Photos the user wants gone are collected in an ordinary album with this
+    /// name. Deleting them is left to the user, in the Photos app.
+    static let deleteTitle = "Delete"
+
+    var isDeleteAlbum: Bool {
+        title.caseInsensitiveCompare(Self.deleteTitle) == .orderedSame
+    }
 }
 
 enum PhotoStoreError: LocalizedError {
@@ -21,7 +30,7 @@ enum PhotoStoreError: LocalizedError {
 /// All reads and writes to the photo library.
 ///
 /// Kept off the main actor because Photos runs change blocks on its own queue.
-/// Nothing here deletes a photo: `remove` only takes it out of an album.
+/// Nothing here deletes a photo: `remove` only takes photos out of an album.
 enum PhotoStore {
     struct Snapshot {
         let unsorted: [PHAsset]
@@ -51,16 +60,15 @@ enum PhotoStore {
                 albums.append(Album(
                     id: collection.localIdentifier,
                     title: collection.localizedTitle ?? "Untitled",
-                    count: assets.count))
+                    count: assets.count,
+                    cover: assets.lastObject))
             }
         }
         albums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
 
-        let newestFirst = PHFetchOptions()
-        newestFirst.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         var unsorted: [PHAsset] = []
         var groups = PhotoGroups(now: Date())
-        PHAsset.fetchAssets(with: .image, options: newestFirst).enumerateObjects { asset, _, _ in
+        allPhotos().enumerateObjects { asset, _, _ in
             let isSorted = sortedIDs.contains(asset.localIdentifier)
             groups.add(date: asset.creationDate, isSorted: isSorted)
             if !isSorted {
@@ -68,6 +76,31 @@ enum PhotoStore {
             }
         }
         return Snapshot(unsorted: unsorted, albums: albums, groups: groups)
+    }
+
+    /// Every photo, newest first.
+    static func allPhotos() -> PHFetchResult<PHAsset> {
+        PHAsset.fetchAssets(with: .image, options: newestFirst())
+    }
+
+    static func favorites() -> PHFetchResult<PHAsset> {
+        let options = newestFirst()
+        options.predicate = NSPredicate(format: "favorite == YES")
+        return PHAsset.fetchAssets(with: .image, options: options)
+    }
+
+    /// Photos in an album, in the album's own order.
+    static func photos(inAlbum id: String) -> PHFetchResult<PHAsset> {
+        guard let collection = PHAssetCollection.fetchAssetCollections(
+            withLocalIdentifiers: [id], options: nil).firstObject
+        else { return PHFetchResult<PHAsset>() }
+        return PHAsset.fetchAssets(in: collection, options: nil)
+    }
+
+    private static func newestFirst() -> PHFetchOptions {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        return options
     }
 
     static func add(photoID: String, toAlbum albumID: String) async throws {
@@ -78,22 +111,31 @@ enum PhotoStore {
         }
     }
 
-    static func remove(photoID: String, fromAlbum albumID: String) async throws {
-        let asset = try findPhoto(photoID)
+    static func remove(photoIDs: [String], fromAlbum albumID: String) async throws {
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: photoIDs, options: nil)
         let collection = try findAlbum(albumID)
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetCollectionChangeRequest(for: collection)?.removeAssets([asset] as NSArray)
+            PHAssetCollectionChangeRequest(for: collection)?.removeAssets(assets)
         }
     }
 
-    /// Creates an album containing the photo and returns the album's identifier.
-    static func createAlbum(titled title: String, photoID: String) async throws -> String {
+    static func setFavorite(_ isFavorite: Bool, photoID: String) async throws {
         let asset = try findPhoto(photoID)
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest(for: asset).isFavorite = isFavorite
+        }
+    }
+
+    /// Creates an album, with a photo in it if given, and returns its identifier.
+    static func createAlbum(titled title: String, photoID: String?) async throws -> String {
+        let asset = try photoID.map(findPhoto)
         let created = CreatedAlbum()
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCollectionChangeRequest
                 .creationRequestForAssetCollection(withTitle: title)
-            request.addAssets([asset] as NSArray)
+            if let asset {
+                request.addAssets([asset] as NSArray)
+            }
             created.id = request.placeholderForCreatedAssetCollection.localIdentifier
         }
         return created.id

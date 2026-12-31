@@ -1,7 +1,7 @@
 import Photos
 import SwiftUI
 
-/// Shows one photo, starting with a quick preview while the full version
+/// Shows one whole photo, starting with a quick preview while the full version
 /// loads or downloads from iCloud.
 struct PhotoView: View {
     let asset: PHAsset
@@ -16,20 +16,55 @@ struct PhotoView: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
                 } else if loader.failed {
                     Text("This photo couldn't be loaded. If it's stored in iCloud, check your connection.")
                         .font(.footnote)
                         .foregroundColor(Theme.secondaryText)
                         .multilineTextAlignment(.center)
+                        .padding(16)
                 } else {
                     ProgressView()
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(loader.failed ? "Photo couldn't be loaded" : "Photo to sort")
-            .onAppear { loader.load(asset) }
-            .onDisappear { loader.cancel() }
+            .onAppear { loader.load(asset, pixels: 1400, contentMode: .aspectFit) }
+            .onDisappear { loader.clear() }
+    }
+}
+
+/// A square, cropped preview. Fills the width it's given.
+struct Thumbnail: View {
+    let asset: PHAsset?
+    @StateObject private var loader = PhotoLoader()
+
+    var body: some View {
+        Theme.pressed
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image = loader.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else if asset == nil {
+                    Image(systemName: "photo")
+                        .foregroundColor(Theme.secondaryText)
+                }
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .accessibilityHidden(true)
+            .onAppear { load() }
+            .onChange(of: asset?.localIdentifier) { _ in load() }
+            // Large grids would otherwise keep every image they've shown.
+            .onDisappear { loader.clear() }
+    }
+
+    private func load() {
+        if let asset {
+            loader.load(asset, pixels: 300, contentMode: .aspectFill)
+        } else {
+            loader.clear()
+        }
     }
 }
 
@@ -38,10 +73,12 @@ private final class PhotoLoader: ObservableObject {
     @Published private(set) var image: UIImage?
     @Published private(set) var failed = false
     private var requestID: PHImageRequestID?
+    /// Identifies the latest request, so late results of older ones are ignored.
+    private var generation = 0
 
-    func load(_ asset: PHAsset) {
-        cancel()
-        failed = false
+    func load(_ asset: PHAsset, pixels: CGFloat, contentMode: PHImageContentMode) {
+        clear()
+        let generation = self.generation
 
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
@@ -49,26 +86,30 @@ private final class PhotoLoader: ObservableObject {
 
         requestID = PHImageManager.default().requestImage(
             for: asset,
-            targetSize: CGSize(width: 1400, height: 1400),
-            contentMode: .aspectFit,
+            targetSize: CGSize(width: pixels, height: pixels),
+            contentMode: contentMode,
             options: options
         ) { [weak self] image, info in
             let hasError = info?[PHImageErrorKey] != nil
             // Photos calls this on the main thread for asynchronous requests.
             MainActor.assumeIsolated {
+                guard let self, self.generation == generation else { return }
                 if let image {
-                    self?.image = image
+                    self.image = image
                 } else if hasError {
-                    self?.failed = true
+                    self.failed = true
                 }
             }
         }
     }
 
-    func cancel() {
+    func clear() {
+        generation += 1
         if let requestID {
             PHImageManager.default().cancelImageRequest(requestID)
         }
         requestID = nil
+        image = nil
+        failed = false
     }
 }

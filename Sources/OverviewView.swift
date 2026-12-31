@@ -1,17 +1,23 @@
 import SwiftUI
 
-struct HomeView: View {
+/// Progress for the whole library, and the periods to sort by. Used as a tab
+/// and as the sheet for choosing a batch.
+struct OverviewView: View {
     private enum Span: String, CaseIterable {
         case months = "Months"
         case years = "Years"
     }
 
     @ObservedObject var model: SorterModel
+    var onClose: (() -> Void)?
     @State private var span = Span.months
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(title: "Album Sorter", subtitle: "Choose which photos to sort")
+            ScreenHeader(
+                title: onClose == nil ? "Progress" : "Choose photos",
+                subtitle: "Pick a period to sort",
+                onClose: onClose)
 
             if model.groups.everything.total == 0 {
                 MessageView(
@@ -35,6 +41,12 @@ struct HomeView: View {
                 }
             }
         }
+        .background(Theme.page.ignoresSafeArea())
+    }
+
+    private func open(_ group: PhotoGroup) {
+        model.open(group)
+        onClose?()
     }
 
     private var progressCard: some View {
@@ -52,14 +64,14 @@ struct HomeView: View {
 
             if everything.unsorted > 0 {
                 Button {
-                    model.open(everything)
+                    open(everything)
                 } label: {
                     Text("Sort \(everything.unsorted.formatted()) unsorted")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(PrimaryButtonStyle())
             } else {
-                Label("Everything is in an album", systemImage: "checkmark")
+                Label("Everything is sorted", systemImage: "checkmark")
                     .font(.footnote)
                     .foregroundColor(Theme.secondaryText)
             }
@@ -142,14 +154,14 @@ struct HomeView: View {
     private func rows(for groups: [PhotoGroup]) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(groups) { group in
-                GroupRow(group: group) { model.open(group) }
+                GroupRow(group: group) { open(group) }
             }
         }
         .padding(4)
     }
 
     private var goalText: String {
-        let progress = "\(model.goal.doneToday.formatted()) of \(model.goal.target.formatted()) filed today"
+        let progress = "\(model.goal.doneToday.formatted()) of \(model.goal.target.formatted()) sorted today"
         return model.goal.isReached ? "Goal reached, \(progress)" : progress
     }
 
@@ -157,9 +169,9 @@ struct HomeView: View {
         // Rounded down, so 100% only shows when nothing is left.
         let percent = Int(group.fraction * 100)
         if percent == 0 && group.sorted > 0 {
-            return "Less than 1% of your photos are in an album"
+            return "Less than 1% of your photos are sorted"
         }
-        return "\(percent)% of your photos are in an album"
+        return "\(percent)% of your photos are sorted"
     }
 }
 

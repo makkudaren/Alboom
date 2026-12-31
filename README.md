@@ -1,20 +1,25 @@
 # Album Sorter
 
-An iPhone app for clearing out unsorted photos. It shows you the photos that
-aren't in any album, one at a time, newest first. Tap an album to file the
-photo, or skip it and move on.
+An iPhone app for sorting a backlog of photos into albums. It shows you the
+photos that aren't in any album yet, one at a time.
 
-- Sort the whole library, or just this week, this month, this day in past
-  years, or any single month or year.
-- Progress bars show how much of the library and of each period is in an album.
-- A daily goal counts the photos you file each day. You can set it from 10 to 200.
-- You can create an album while sorting, and undo any step in the session.
-- Skipped photos come back the next time you open the app.
-- The app never deletes photos. Undo only takes a photo back out of an album.
-- Videos aren't included yet.
+- Swipe left to skip and right to go back.
+- Tap an album to file the photo, or create a new one.
+- Swipe up, or tap Delete, to move the photo to an album called "Delete".
+- Pull down to make it a favorite.
+- Undo reverses filing, deleting and favorites.
 
-Requires iOS 16. The app needs full photo access, because iOS doesn't let apps
-with limited access see your albums.
+You can sort everything, or only this week, this month, this day in past years,
+or any single month or year. The batch and your albums can both be shown as
+grids. Progress bars and a daily goal show how far you've got.
+
+**The app never deletes photos.** The Delete album is an ordinary album, and the
+red number on the trash icon is how many photos are in it. To delete them, open
+that album in the Photos app and delete them there. Choose Delete, not Remove
+from Album.
+
+Requires iOS 16 and full photo access, because iOS doesn't let apps with limited
+access see your albums. Videos aren't part of sorting yet.
 
 ## Building
 
@@ -27,19 +32,21 @@ Each run produces three artifacts:
 
 - `AlbumSorter-ipa`: the iPhone build. It is unsigned, so you have to sign it
   before it will install on a phone.
-- `AlbumSorter-simulator`: the simulator build, for trying the app in a browser
-  with [Appetize](https://appetize.io). Unzip the download once and upload the
-  `AlbumSorter-simulator.zip` inside it.
-- `screenshots`: the welcome, overview and sorting screens in light and dark
-  mode, taken in the simulator.
+- `AlbumSorter-simulator.zip`: the simulator build, for trying the app in a
+  browser with [Appetize](https://appetize.io). Upload it as it is, without
+  unzipping.
+- `screenshots`: the welcome screen and each tab, taken in the simulator.
 
 There are no automated tests yet, so check the screenshots after changing the UI.
 
 ## Code
 
 - `PhotoStore.swift` does all reading from and writing to the photo library.
+- `SorterModel.swift` holds the batch, your place in it and the undo history.
 - `PhotoGroup.swift` defines the time periods and counts the photos in each.
 - `DailyGoal.swift` saves the daily goal and today's count.
-- `SorterModel.swift` holds the queue, the skipped photos and the undo history.
-- `HomeView.swift` is the overview, `SorterView.swift` is the sorting screen, and `PhotoView.swift` loads the photo.
-- `Theme.swift` has the colours, button styles and the empty-state view.
+- `OrganizeView.swift` is the main screen, and `SwipePager.swift` handles its
+  gestures.
+- `DeleteAlbumView.swift`, `BrowseViews.swift` and `OverviewView.swift` are the
+  other screens.
+- `Grids.swift`, `PhotoView.swift` and `Theme.swift` are shared pieces.

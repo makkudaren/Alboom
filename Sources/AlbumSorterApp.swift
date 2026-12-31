@@ -45,7 +45,7 @@ struct RootView: View {
             MessageView(
                 icon: "photo.on.rectangle.angled",
                 title: "Sort your photos into albums",
-                message: "Album Sorter shows you each photo that isn't in an album yet, and you pick where it goes. Your photos stay on your device and are never deleted.",
+                message: "Swipe through the photos that aren't in an album yet, and tap an album to file each one. Your photos stay in your library, and the app never deletes them.",
                 actionTitle: "Allow photo access"
             ) {
                 Task { await model.requestAccess() }
@@ -64,11 +64,24 @@ struct RootView: View {
                 }
             }
         case .ready:
-            if let group = model.openGroup {
-                SorterView(model: model, group: group)
-            } else {
-                HomeView(model: model)
-            }
+            tabs
+        }
+    }
+
+    private var tabs: some View {
+        TabView(selection: $model.tab) {
+            OrganizeView(model: model)
+                .tabItem { Label("Organize", systemImage: "rectangle.stack") }
+                .tag(SorterModel.Tab.organize)
+            LibraryView(model: model)
+                .tabItem { Label("Photos", systemImage: "square.grid.2x2") }
+                .tag(SorterModel.Tab.photos)
+            AlbumsView(model: model)
+                .tabItem { Label("Albums", systemImage: "folder") }
+                .tag(SorterModel.Tab.albums)
+            OverviewView(model: model)
+                .tabItem { Label("Progress", systemImage: "chart.bar") }
+                .tag(SorterModel.Tab.progress)
         }
     }
 }

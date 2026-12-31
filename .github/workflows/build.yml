@@ -54,7 +54,7 @@ jobs:
           # Zipped here because artifact uploads drop the executable permission.
           ditto -c -k --keepParent "$APP" AlbumSorter-simulator.zip
 
-      # 3. Run it in an iPhone simulator and take light + dark screenshots
+      # 3. Run it in an iPhone simulator and take a screenshot of each screen
       - name: Take simulator screenshots
         run: |
           set -euo pipefail
@@ -81,22 +81,19 @@ jobs:
           xcrun simctl install "$UDID" build/sim/AlbumSorter.app
 
           mkdir -p screenshots
+          # The app is always dark, so one screenshot per screen is enough.
           capture() {
-            local name=$1
-            shift
-            for mode in light dark; do
-              xcrun simctl ui "$UDID" appearance "$mode"
-              xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
-              xcrun simctl launch "$UDID" "$BUNDLE_ID" ${1+"$@"}
-              sleep 5
-              xcrun simctl io "$UDID" screenshot "screenshots/$name-$mode.png"
-            done
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+            xcrun simctl launch "$UDID" "$BUNDLE_ID" "--tab=$1"
+            sleep 5
+            xcrun simctl io "$UDID" screenshot "screenshots/$1.png"
           }
           capture welcome
           # Skip the permission prompt. New simulators come with a few photos.
           xcrun simctl privacy "$UDID" grant photos "$BUNDLE_ID"
-          capture home
-          capture sorter --open-all
+          for tab in organize photos albums progress; do
+            capture "$tab"
+          done
           ls -l screenshots
 
       - name: Upload AlbumSorter.ipa
@@ -107,10 +104,11 @@ jobs:
           if-no-files-found: error
 
       - name: Upload simulator build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: AlbumSorter-simulator
           path: AlbumSorter-simulator.zip
+          # Already a zip. Without this, GitHub would wrap it in a second one.
+          archive: false
           if-no-files-found: error
 
       - name: Upload screenshots

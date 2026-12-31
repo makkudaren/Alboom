@@ -44,7 +44,7 @@ struct PhotoGroup: Identifiable, Equatable {
 
 struct PhotoGroups {
     var everything = PhotoGroup(
-        id: PhotoGroup.everythingID, title: "All photos", period: .everything)
+        id: PhotoGroup.everythingID, title: "Unsorted", period: .everything)
     var recent: [PhotoGroup] = []
     var months: [PhotoGroup] = []
     var years: [PhotoGroup] = []
