@@ -26,6 +26,7 @@ enum PhotoStore {
     struct Snapshot {
         let unsorted: [PHAsset]
         let albums: [Album]
+        let groups: PhotoGroups
     }
 
     static func load() async -> Snapshot {
@@ -58,12 +59,15 @@ enum PhotoStore {
         let newestFirst = PHFetchOptions()
         newestFirst.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         var unsorted: [PHAsset] = []
+        var groups = PhotoGroups(now: Date())
         PHAsset.fetchAssets(with: .image, options: newestFirst).enumerateObjects { asset, _, _ in
-            if !sortedIDs.contains(asset.localIdentifier) {
+            let isSorted = sortedIDs.contains(asset.localIdentifier)
+            groups.add(date: asset.creationDate, isSorted: isSorted)
+            if !isSorted {
                 unsorted.append(asset)
             }
         }
-        return Snapshot(unsorted: unsorted, albums: albums)
+        return Snapshot(unsorted: unsorted, albums: albums, groups: groups)
     }
 
     static func add(photoID: String, toAlbum albumID: String) async throws {

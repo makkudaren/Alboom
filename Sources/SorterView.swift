@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SorterView: View {
     @ObservedObject var model: SorterModel
+    let group: PhotoGroup
     @State private var isNamingAlbum = false
     @State private var newAlbumTitle = ""
 
@@ -29,18 +30,13 @@ struct SorterView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Unsorted photos")
-                .font(.subheadline.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            Text(model.queue.count == 1 ? "1 photo left" : "\(model.queue.count) photos left")
-                .font(.caption)
-                .foregroundColor(Theme.secondaryText)
+        VStack(spacing: 0) {
+            ScreenHeader(
+                title: group.title,
+                subtitle: "\(group.sorted.formatted()) of \(group.total.formatted()) sorted, \(model.goal.doneToday) of \(model.goal.target) today",
+                onBack: { model.closeGroup() })
+            ProgressBar(fraction: group.fraction, height: 3)
         }
-        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-        .padding(.horizontal, 16)
-        .background(Theme.surface.ignoresSafeArea(edges: .top))
-        .overlay(alignment: .bottom) { Theme.hairline.frame(height: 1) }
     }
 
     private func sorter(for photo: PHAsset) -> some View {
@@ -130,23 +126,23 @@ struct SorterView: View {
 
     @ViewBuilder
     private var finished: some View {
-        if model.skippedIDs.isEmpty {
+        if group.unsorted == 0 {
             MessageView(
                 icon: "checkmark",
-                title: "Everything is in an album",
-                message: "New photos will show up here until you file them.",
-                actionTitle: "Check again"
+                title: "All sorted",
+                message: "Every photo in \u{201C}\(group.title)\u{201D} is in an album.",
+                actionTitle: "Back to overview"
             ) {
-                Task { await model.reload() }
+                model.closeGroup()
             }
         } else {
             MessageView(
                 icon: "tray",
                 title: "Only skipped photos are left",
-                message: "You skipped \(model.skippedIDs.count) this session. You can go through them now, or next time you open the app.",
+                message: "You skipped \(group.unsorted.formatted()) here. You can go through them now, or next time you open the app.",
                 actionTitle: "Review skipped photos"
             ) {
-                Task { await model.reviewSkipped() }
+                model.reviewSkipped()
             }
         }
         if model.canUndo {

@@ -51,6 +51,8 @@ jobs:
           cp Info.plist "$APP/Info.plist"
           plutil -replace CFBundleSupportedPlatforms -json '["iPhoneSimulator"]' "$APP/Info.plist"
           codesign --force --sign - "$APP"
+          # Zipped here because artifact uploads drop the executable permission.
+          ditto -c -k --keepParent "$APP" AlbumSorter-simulator.zip
 
       # 3. Run it in an iPhone simulator and take light + dark screenshots
       - name: Take simulator screenshots
@@ -80,18 +82,21 @@ jobs:
 
           mkdir -p screenshots
           capture() {
+            local name=$1
+            shift
             for mode in light dark; do
               xcrun simctl ui "$UDID" appearance "$mode"
               xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
-              xcrun simctl launch "$UDID" "$BUNDLE_ID"
+              xcrun simctl launch "$UDID" "$BUNDLE_ID" ${1+"$@"}
               sleep 5
-              xcrun simctl io "$UDID" screenshot "screenshots/$1-$mode.png"
+              xcrun simctl io "$UDID" screenshot "screenshots/$name-$mode.png"
             done
           }
           capture welcome
           # Skip the permission prompt. New simulators come with a few photos.
           xcrun simctl privacy "$UDID" grant photos "$BUNDLE_ID"
-          capture sorter
+          capture home
+          capture sorter --open-all
           ls -l screenshots
 
       - name: Upload AlbumSorter.ipa
@@ -99,6 +104,13 @@ jobs:
         with:
           name: AlbumSorter-ipa
           path: AlbumSorter.ipa
+          if-no-files-found: error
+
+      - name: Upload simulator build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlbumSorter-simulator
+          path: AlbumSorter-simulator.zip
           if-no-files-found: error
 
       - name: Upload screenshots

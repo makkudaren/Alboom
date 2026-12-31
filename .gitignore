@@ -1,6 +1,7 @@
 # Build output (made by GitHub Actions, never committed)
 build/
 *.ipa
+*.zip
 screenshots/
 
 # Never commit personal photos

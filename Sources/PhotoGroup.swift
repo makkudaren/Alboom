@@ -1,0 +1,120 @@
+import Foundation
+
+/// A set of photos to sort: the whole library or one period of time.
+struct PhotoGroup: Identifiable, Equatable {
+    enum Period: Equatable {
+        case everything
+        case interval(DateInterval)
+        /// The same day and month in earlier years.
+        case onThisDay(month: Int, day: Int, beforeYear: Int)
+    }
+
+    static let everythingID = "everything"
+
+    let id: String
+    let title: String
+    let period: Period
+    var total = 0
+    var sorted = 0
+
+    var unsorted: Int { total - sorted }
+    var fraction: Double { total == 0 ? 0 : Double(sorted) / Double(total) }
+
+    func contains(_ date: Date?) -> Bool {
+        if case .everything = period { return true }
+        guard let date else { return false }
+
+        switch period {
+        case .everything:
+            return true
+        case .interval(let interval):
+            // DateInterval.contains includes the end, which belongs to the next period.
+            return date >= interval.start && date < interval.end
+        case .onThisDay(let month, let day, let beforeYear):
+            let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+            return parts.month == month && parts.day == day && (parts.year ?? beforeYear) < beforeYear
+        }
+    }
+
+    mutating func count(isSorted: Bool) {
+        total += 1
+        if isSorted { sorted += 1 }
+    }
+}
+
+struct PhotoGroups {
+    var everything = PhotoGroup(
+        id: PhotoGroup.everythingID, title: "All photos", period: .everything)
+    var recent: [PhotoGroup] = []
+    var months: [PhotoGroup] = []
+    var years: [PhotoGroup] = []
+
+    init() {}
+
+    init(now: Date) {
+        let calendar = Calendar.current
+        if let week = calendar.dateInterval(of: .weekOfYear, for: now) {
+            recent.append(PhotoGroup(id: "week", title: "This week", period: .interval(week)))
+        }
+        if let month = calendar.dateInterval(of: .month, for: now) {
+            recent.append(PhotoGroup(id: "month", title: "This month", period: .interval(month)))
+        }
+        let today = calendar.dateComponents([.year, .month, .day], from: now)
+        if let year = today.year, let month = today.month, let day = today.day {
+            recent.append(PhotoGroup(
+                id: "onThisDay",
+                title: "On this day",
+                period: .onThisDay(month: month, day: day, beforeYear: year)))
+        }
+    }
+
+    /// Counts a photo in every group it belongs to. Photos must arrive newest
+    /// first, so each month and year is finished before the next one starts.
+    mutating func add(date: Date?, isSorted: Bool) {
+        everything.count(isSorted: isSorted)
+        guard let date else { return }
+
+        for index in recent.indices where recent[index].contains(date) {
+            recent[index].count(isSorted: isSorted)
+        }
+
+        if months.last?.contains(date) != true,
+           let interval = Calendar.current.dateInterval(of: .month, for: date) {
+            months.append(PhotoGroup(
+                id: "month-\(interval.start.timeIntervalSince1970)",
+                title: date.formatted(.dateTime.month(.wide).year()),
+                period: .interval(interval)))
+        }
+        if !months.isEmpty { months[months.count - 1].count(isSorted: isSorted) }
+
+        if years.last?.contains(date) != true,
+           let interval = Calendar.current.dateInterval(of: .year, for: date) {
+            years.append(PhotoGroup(
+                id: "year-\(interval.start.timeIntervalSince1970)",
+                title: date.formatted(.dateTime.year()),
+                period: .interval(interval)))
+        }
+        if !years.isEmpty { years[years.count - 1].count(isSorted: isSorted) }
+    }
+
+    /// Updates the sorted counts after a photo is filed (+1) or unfiled (-1).
+    mutating func changeSorted(date: Date?, by amount: Int) {
+        everything.sorted += amount
+        Self.changeSorted(in: &recent, date: date, by: amount)
+        Self.changeSorted(in: &months, date: date, by: amount)
+        Self.changeSorted(in: &years, date: date, by: amount)
+    }
+
+    private static func changeSorted(in groups: inout [PhotoGroup], date: Date?, by amount: Int) {
+        for index in groups.indices where groups[index].contains(date) {
+            groups[index].sorted += amount
+        }
+    }
+
+    func group(withID id: String) -> PhotoGroup? {
+        if id == everything.id { return everything }
+        return recent.first { $0.id == id }
+            ?? months.first { $0.id == id }
+            ?? years.first { $0.id == id }
+    }
+}

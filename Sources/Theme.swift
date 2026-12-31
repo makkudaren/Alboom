@@ -71,6 +71,59 @@ struct RowButtonStyle: ButtonStyle {
     }
 }
 
+struct ProgressBar: View {
+    let fraction: Double
+    var height: CGFloat = 6
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.hairline)
+                Capsule().fill(Theme.accent)
+                    .frame(width: proxy.size.width * min(1, max(0, fraction)))
+            }
+        }
+        .frame(height: height)
+        // The numbers next to the bar say the same thing.
+        .accessibilityHidden(true)
+    }
+}
+
+/// The bar at the top of each screen, with an optional back button.
+struct ScreenHeader: View {
+    let title: String
+    let subtitle: String
+    var onBack: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Back to overview")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundColor(Theme.secondaryText)
+                    .monospacedDigit()
+            }
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .padding(.leading, onBack == nil ? 16 : 4)
+        .padding(.trailing, 16)
+        .background(Theme.surface.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) { Theme.hairline.frame(height: 1) }
+    }
+}
+
 /// A centred icon, message and button for screens with no photo to show.
 struct MessageView: View {
     let icon: String

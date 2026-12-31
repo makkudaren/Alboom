@@ -18,14 +18,25 @@ final class SorterModel: ObservableObject {
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var queue: [PHAsset] = []
     @Published private(set) var albums: [Album] = []
-    @Published private(set) var skippedIDs = Set<String>()
+    @Published private(set) var groups = PhotoGroups()
+    @Published private(set) var goal = DailyGoal()
+    /// The group being sorted, or nil on the overview.
+    @Published private(set) var openGroupID: String?
     /// True while the library is being read or changed. Other actions wait.
     @Published private(set) var isWorking = false
     @Published private var history: [Step] = []
 
+    /// Every unsorted photo as of the last load, newest first.
+    private var unsorted: [PHAsset] = []
+    /// Photos filed since the last load. Tracked separately so that filing
+    /// doesn't have to search a library of tens of thousands of photos.
+    private var filedIDs = Set<String>()
+    private var skippedIDs = Set<String>()
+
     @Published var isShowingError = false
     private(set) var errorMessage = ""
 
+    var openGroup: PhotoGroup? { openGroupID.flatMap { groups.group(withID: $0) } }
     var current: PHAsset? { queue.first }
     var canUndo: Bool { !history.isEmpty && !isWorking }
 
@@ -37,6 +48,15 @@ final class SorterModel: ObservableObject {
         }
     }
 
+    init() {
+        #if targetEnvironment(simulator)
+        // Lets the build take a screenshot of the sorting screen.
+        if ProcessInfo.processInfo.arguments.contains("--open-all") {
+            openGroupID = PhotoGroup.everythingID
+        }
+        #endif
+    }
+
     // MARK: - Loading
 
     func requestAccess() async {
@@ -46,6 +66,7 @@ final class SorterModel: ObservableObject {
 
     func reload() async {
         guard !isWorking else { return }
+        goal.startNewDayIfNeeded()
 
         switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
         case .notDetermined:
@@ -54,14 +75,38 @@ final class SorterModel: ObservableObject {
             isWorking = true
             defer { isWorking = false }
             let snapshot = await PhotoStore.load()
-            queue = snapshot.unsorted.filter { !skippedIDs.contains($0.localIdentifier) }
+            unsorted = snapshot.unsorted
+            filedIDs.removeAll()
             albums = snapshot.albums
+            groups = snapshot.groups
+            if openGroup == nil { openGroupID = nil }
+            rebuildQueue()
             phase = .ready
         case .limited:
             phase = .noAccess(isLimited: true)
         default:
             phase = .noAccess(isLimited: false)
         }
+    }
+
+    // MARK: - Choosing photos
+
+    func open(_ group: PhotoGroup) {
+        guard !isWorking else { return }
+        openGroupID = group.id
+        history.removeAll()
+        rebuildQueue()
+    }
+
+    func closeGroup() {
+        guard !isWorking else { return }
+        openGroupID = nil
+        history.removeAll()
+        queue.removeAll()
+    }
+
+    func setDailyGoal(_ target: Int) {
+        goal.setTarget(target)
     }
 
     // MARK: - Sorting
@@ -112,17 +157,19 @@ final class SorterModel: ObservableObject {
             await perform {
                 try await PhotoStore.remove(photoID: photo.localIdentifier, fromAlbum: album.id)
                 self.changeCount(of: album.id, by: -1)
+                self.filedIDs.remove(photo.localIdentifier)
+                self.groups.changeSorted(date: photo.creationDate, by: -1)
+                self.goal.change(by: -1)
                 self.restore(photo)
             }
         }
     }
 
-    func reviewSkipped() async {
+    func reviewSkipped() {
         guard !isWorking else { return }
         skippedIDs.removeAll()
         history.removeAll()
-        phase = .loading
-        await reload()
+        rebuildQueue()
     }
 
     // MARK: - Helpers
@@ -148,14 +195,30 @@ final class SorterModel: ObservableObject {
     }
 
     private func finish(_ photo: PHAsset, as step: Step) {
-        queue.removeAll { $0.localIdentifier == photo.localIdentifier }
+        if case .filed = step {
+            filedIDs.insert(photo.localIdentifier)
+            groups.changeSorted(date: photo.creationDate, by: 1)
+            goal.change(by: 1)
+        }
+        queue.removeFirst()
         history.append(step)
     }
 
     private func restore(_ photo: PHAsset) {
         history.removeLast()
-        queue.removeAll { $0.localIdentifier == photo.localIdentifier }
         queue.insert(photo, at: 0)
+    }
+
+    private func rebuildQueue() {
+        guard let group = openGroup else {
+            queue = []
+            return
+        }
+        queue = unsorted.filter { photo in
+            group.contains(photo.creationDate)
+                && !filedIDs.contains(photo.localIdentifier)
+                && !skippedIDs.contains(photo.localIdentifier)
+        }
     }
 
     private func changeCount(of albumID: String, by amount: Int) {

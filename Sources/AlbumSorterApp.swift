@@ -39,7 +39,7 @@ struct RootView: View {
     private var content: some View {
         switch model.phase {
         case .loading:
-            ProgressView("Looking for unsorted photos")
+            ProgressView("Counting your photos")
                 .font(.footnote)
         case .needsPermission:
             MessageView(
@@ -64,7 +64,11 @@ struct RootView: View {
                 }
             }
         case .ready:
-            SorterView(model: model)
+            if let group = model.openGroup {
+                SorterView(model: model, group: group)
+            } else {
+                HomeView(model: model)
+            }
         }
     }
 }
