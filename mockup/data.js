@@ -74,6 +74,47 @@ function draw({ seed, width: w, height: h }) {
     <rect width="${w}" height="${h}" fill="url(#g)"/>${scene}</svg>`;
 }
 
+const bytes = (size) => (size < 1e6 ? `${Math.round(size / 1e3)} KB` : `${(size / 1e6).toFixed(1)} MB`);
+
+/// What the details sheet shows. Invented for sample items. Your own files only
+/// have what the browser knows about them.
+function detailsOf(item) {
+  if (item.file) {
+    const isMeasured = item.width && item.height;
+    return {
+      name: item.file.name,
+      type: item.file.type.split('/')[1]?.toUpperCase(),
+      size: bytes(item.file.size),
+      resolution: isMeasured ? resolution(item.width, item.height) : '',
+    };
+  }
+  const r = random(item.seed + 50000);
+  const isVideo = item.type === 'video';
+  const isTall = item.height > item.width;
+  const [long, short] = isVideo ? [1920, 1080] : [4032, 3024];
+  const [lens, aperture, focal] = [
+    ['Main camera', '\u0192/1.8', '24 mm'], ['Ultra wide camera', '\u0192/2.2', '13 mm'], ['Telephoto camera', '\u0192/2.8', '77 mm'],
+  ][Math.floor(r() * 3)];
+  return {
+    name: `IMG_${String(1000 + (item.seed % 9000))}.${isVideo ? 'MOV' : 'HEIC'}`,
+    type: isVideo ? 'QuickTime movie' : 'HEIC image',
+    size: bytes(isVideo ? item.duration * 1.9e6 : 1.2e6 + r() * 3e6),
+    resolution: isTall ? resolution(short, long) : resolution(long, short),
+    frameRate: isVideo ? '30 fps' : '',
+    camera: 'Apple iPhone 15 Pro',
+    lens,
+    aperture,
+    focal,
+    shutter: isVideo ? '' : `1/${[60, 120, 250, 500, 1000][Math.floor(r() * 5)]} s`,
+    iso: isVideo ? '' : String([50, 80, 125, 200, 400, 800][Math.floor(r() * 6)]),
+    location: r() < .7 ? `${(11 + r()).toFixed(4)}, ${(124 + r()).toFixed(4)}` : '',
+  };
+}
+
+function resolution(width, height) {
+  return `${width} \u00d7 ${height} (${((width * height) / 1e6).toFixed(1)} MP)`;
+}
+
 const DAY = 86400000;
 
 function makeLibrary(kind) {
@@ -125,6 +166,7 @@ function libraryFromFiles(files) {
     duration: 0,
     favorite: false,
     url: URL.createObjectURL(file),
+    file,
   }));
   return { items, albums: [] };
 }

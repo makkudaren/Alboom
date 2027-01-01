@@ -4,7 +4,7 @@ import SwiftUI
 /// The main screen: swipe through the batch, tap an album to file an item.
 struct OrganizeView: View {
     private enum Sheet: String, Identifiable {
-        case groups, batch, albums, deleteAlbum
+        case groups, batch, albums, deleteAlbum, info
         var id: String { rawValue }
     }
 
@@ -21,6 +21,8 @@ struct OrganizeView: View {
     @State private var sheet: Sheet?
     @State private var pending: PendingAction?
     @State private var filingID: String?
+    /// Where the album it goes to is on screen.
+    @State private var filingX: CGFloat?
     @State private var isNamingAlbum = false
     @State private var newAlbumTitle = ""
 
@@ -29,14 +31,18 @@ struct OrganizeView: View {
             header
             ProgressBar(fraction: model.group.fraction, height: 3)
             infoRow
+            if model.group.total > 0 { filmstrip }
             photoArea
-                .padding(.bottom, 12)
-                .overlay(alignment: .bottom) { notice }
+                .overlay(alignment: .bottom) {
+                    ZStack { notice }
+                        .animation(.easeOut(duration: 0.2), value: model.notice)
+                }
             albumStrip
         }
         .background(Theme.page.ignoresSafeArea())
         .sheet(item: $sheet, onDismiss: runPendingAction) { sheet in
             sheetContent(sheet)
+                .presentationDetents(sheet == .info ? [.medium, .large] : [.large])
                 .presentationDragIndicator(.visible)
         }
         .alert("New album", isPresented: $isNamingAlbum) {
@@ -68,6 +74,7 @@ struct OrganizeView: View {
                     // A newer notice cancels this task and gets its own time.
                     if !Task.isCancelled { model.notice = nil }
                 }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
     }
 
@@ -117,6 +124,7 @@ struct OrganizeView: View {
                     Image(systemName: "trash")
                         .frame(width: 44, height: 44)
                         .overlay(alignment: .topTrailing) { deleteBadge }
+                        .bumps(when: model.deleteCount)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Delete album, \(model.deleteCount) items")
@@ -143,17 +151,29 @@ struct OrganizeView: View {
     }
 
     private var infoRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             if let photo = model.current {
                 Button {
                     Task { await model.toggleFavorite() }
                 } label: {
                     Image(systemName: model.isFavorite(photo) ? "star.fill" : "star")
                         .foregroundColor(model.isFavorite(photo) ? .yellow : Theme.secondaryText)
+                        .bumps(when: model.isFavorite(photo))
+                        // Going to another photo isn't a change to this one.
+                        .id(photo.localIdentifier)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(model.isFavorite(photo) ? "Remove from favorites" : "Add to favorites")
+
+                Button {
+                    sheet = .info
+                } label: {
+                    Image(systemName: "info.circle")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Show details")
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("\((model.position + 1).formatted()) / \(model.queue.count.formatted())")
@@ -173,16 +193,6 @@ struct OrganizeView: View {
                     model.setIncludeSorted($0)
                 }
                 .fixedSize()
-                .padding(.trailing, 10)
-
-                Button {
-                    sheet = .batch
-                } label: {
-                    Label("Grid", systemImage: "square.grid.3x3")
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Show this batch as a grid")
             }
         }
         .font(.caption)
@@ -220,14 +230,51 @@ struct OrganizeView: View {
                 photo: { [queue = model.queue] in queue[$0] },
                 albumNames: { model.albumNames(of: $0) },
                 filingID: filingID,
+                filingX: filingX,
                 canChange: !model.isWorking && filingID == nil,
                 isActive: sheet == nil && model.tab == .organize,
-                onMove: { model.move(to: $0) },
-                onSwipeUp: { await model.moveToDeleteAlbum() },
+                onMove: move,
+                onSwipeUp: { photo in
+                    // Undo or the filmstrip may have changed the current item
+                    // while this one was sliding away.
+                    guard model.current == photo else { return false }
+                    return await model.moveToDeleteAlbum()
+                },
                 onSwipeDown: { await model.toggleFavorite() },
                 endPage: { endPage })
                 .clipped()
         }
+    }
+
+    /// Ignored while an item is flying to an album, so the right one is filed.
+    private func move(to position: Int) {
+        if filingID == nil { model.move(to: position) }
+    }
+
+    private var filmstrip: some View {
+        HStack(spacing: 0) {
+            Filmstrip(
+                count: model.queue.count,
+                position: model.position,
+                photo: { [queue = model.queue] in queue[$0] },
+                isSorted: { model.isSorted($0) },
+                onTap: move)
+            Theme.hairline.frame(width: 1, height: 36)
+            Button {
+                sheet = .batch
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "square.grid.3x3")
+                    Text("Grid").font(.caption2.weight(.medium))
+                }
+                .foregroundColor(Theme.accent)
+                .frame(width: 56, height: 50)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show this batch as a grid")
+        }
+        .padding(.bottom, 10)
     }
 
     private var endPage: some View {
@@ -279,50 +326,32 @@ struct OrganizeView: View {
             }
             .padding(.horizontal, 16)
 
-            HStack(spacing: 0) {
-                // Stays in place while the albums scroll.
-                stripButton("Delete", hint: "Moves this to the Delete album") {
-                    stripIcon("trash", color: Theme.danger)
-                        .overlay(alignment: .bottomTrailing) {
-                            if isInDeleteAlbum { Tick(color: Theme.danger).padding(4) }
-                        }
-                } action: {
-                    if isInDeleteAlbum, let album = model.deleteAlbum {
-                        tap(album)
-                    } else {
-                        fileCurrent { await model.moveToDeleteAlbum() }
-                    }
-                }
-                .accessibilityValue(isInDeleteAlbum ? "Contains this item" : "")
-                .padding(.leading, 8)
-
-                Theme.hairline.frame(width: 1, height: 56)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 0) {
-                        ForEach(model.albums) { album in
-                            let isChecked = model.current.map { model.isMember($0, of: album) } ?? false
-                            stripButton(
-                                album.title,
-                                hint: isChecked ? "Takes this out of the album" : "Adds this to the album"
-                            ) {
-                                AlbumCover(album: album, isChecked: isChecked)
-                                    .frame(width: 48, height: 48)
-                            } action: {
-                                tap(album)
-                            }
-                            .accessibilityValue(isChecked ? "Contains this item" : "")
-                        }
-                        stripButton("New album", hint: "Creates an album for this") {
-                            stripIcon("plus", color: Theme.accent)
-                        } action: {
-                            nameNewAlbum()
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 0) {
+                    ForEach(model.albums) { album in
+                        let isChecked = model.current.map { model.isMember($0, of: album) } ?? false
+                        stripButton(
+                            album.title,
+                            count: album.count,
+                            value: isChecked ? "Contains this item" : "",
+                            hint: isChecked ? "Takes this out of the album" : "Adds this to the album"
+                        ) {
+                            AlbumCover(album: album, isChecked: isChecked)
+                                .frame(width: 48, height: 48)
+                                .bumps(when: album.count)
+                        } action: { x in
+                            tap(album, at: x)
                         }
                     }
-                    .padding(.trailing, 8)
+                    stripButton("New album", hint: "Creates an album for this") {
+                        stripIcon("plus", color: Theme.accent)
+                    } action: { _ in
+                        nameNewAlbum()
+                    }
                 }
+                .padding(.horizontal, 8)
             }
-            .frame(height: 84)
+            .frame(height: 92)
             .disabled(model.current == nil)
             .opacity(model.current == nil ? 0.4 : 1)
             .padding(.bottom, 8)
@@ -330,25 +359,45 @@ struct OrganizeView: View {
         .background(Theme.surface)
     }
 
+    /// The action gets how far across the screen the button is.
     private func stripButton<Icon: View>(
         _ title: String,
+        count: Int? = nil,
+        value: String = "",
         hint: String,
         @ViewBuilder icon: () -> Icon,
-        action: @escaping () -> Void
+        action: @escaping (CGFloat) -> Void
     ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                icon()
-                Text(title)
-                    .font(.caption2)
-                    .lineLimit(1)
+        let iconView = icon()
+        return GeometryReader { proxy in
+            Button {
+                action(proxy.frame(in: .global).midX)
+            } label: {
+                VStack(spacing: 0) {
+                    iconView
+                        .padding(.bottom, 4)
+                    Text(title)
+                        .font(.caption2)
+                    if let count {
+                        Text(count.formatted())
+                            .font(.system(size: 10))
+                            .monospacedDigit()
+                            .foregroundColor(Theme.secondaryText)
+                            .contentTransition(.numericText())
+                            .animation(.easeOut(duration: 0.2), value: count)
+                    }
+                }
+                .lineLimit(1)
+                .padding(.top, 4)
+                .frame(width: 72, height: 88, alignment: .top)
+                .contentShape(Rectangle())
             }
-            .frame(width: 72, height: 80)
-            .contentShape(Rectangle())
+            .buttonStyle(RowButtonStyle())
+            .accessibilityLabel(count.map { "\(title), \($0) items" } ?? title)
+            .accessibilityValue(value)
+            .accessibilityHint(hint)
         }
-        .buttonStyle(RowButtonStyle())
-        .accessibilityLabel(title)
-        .accessibilityHint(hint)
+        .frame(width: 72, height: 88)
     }
 
     private func stripIcon(_ name: String, color: Color) -> some View {
@@ -358,10 +407,6 @@ struct OrganizeView: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.pressed))
     }
 
-    private var isInDeleteAlbum: Bool {
-        model.current.map { model.isMember($0, of: model.deleteAlbum) } ?? false
-    }
-
     /// The albums the current item is in.
     private var checkedIDs: Set<String> {
         guard let photo = model.current else { return [] }
@@ -369,25 +414,31 @@ struct OrganizeView: View {
     }
 
     /// Adds the current item to an album, or takes it out if it's already there.
-    private func tap(_ album: Album) {
+    private func tap(_ album: Album, at x: CGFloat? = nil) {
         guard let photo = model.current else { return }
         if model.isMember(photo, of: album) {
             Task { await model.remove(from: album) }
         } else {
-            fileCurrent { await model.add(to: album) }
+            fileCurrent(towards: x) { await model.add(to: album) }
         }
     }
 
-    /// Shrinks the photo towards the albums, then files it.
-    private func fileCurrent(_ change: @escaping () async -> Void) {
+    /// Shrinks the photo into its album, then files it.
+    private func fileCurrent(
+        towards x: CGFloat? = nil, _ change: @escaping () async -> Void
+    ) {
         guard filingID == nil, !model.isWorking, let photo = model.current else { return }
-        withAnimation(reduceMotion ? nil : .easeIn(duration: 0.18)) {
+        filingX = x
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(reduceMotion ? nil : .easeIn(duration: 0.2)) {
             filingID = photo.localIdentifier
         }
         Task {
-            try? await Task.sleep(nanoseconds: 180_000_000)
-            await change()
-            filingID = nil
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            // Undo may have changed the current item in the meantime.
+            if model.current == photo { await change() }
+            // Brings the photo back if it couldn't be filed.
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { filingID = nil }
         }
     }
 
@@ -426,6 +477,13 @@ struct OrganizeView: View {
                     self.sheet = nil
                 },
                 onClose: { self.sheet = nil })
+        case .info:
+            if let photo = model.current {
+                InfoView(
+                    asset: photo,
+                    albumNames: model.albumNames(of: photo),
+                    onClose: { self.sheet = nil })
+            }
         }
     }
 

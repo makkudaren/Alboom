@@ -8,12 +8,13 @@ struct MediaPage: View {
     let label: String
     /// Whether this page is the one on screen. Videos stop when it isn't.
     let isActive: Bool
+    let fills: Bool
 
     var body: some View {
         if asset.mediaType == .video {
-            VideoPage(asset: asset, label: label, isActive: isActive)
+            VideoPage(asset: asset, label: label, isActive: isActive, fills: fills)
         } else {
-            PhotoView(asset: asset)
+            PhotoView(asset: asset, fills: fills)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Photo \(label)")
         }
@@ -25,13 +26,14 @@ private struct VideoPage: View {
     let asset: PHAsset
     let label: String
     let isActive: Bool
+    let fills: Bool
 
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var playback = VideoPlayback()
 
     var body: some View {
         ZStack {
-            PhotoView(asset: asset)
+            PhotoView(asset: asset, fills: fills)
             if let player = playback.player {
                 PlayerLayerView(player: player)
                     .allowsHitTesting(false)

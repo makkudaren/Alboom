@@ -1,7 +1,7 @@
 import Photos
 import SwiftUI
 
-/// A grid of square previews, four across. Takes a lookup instead of an array so
+/// A grid of square previews, four across, without dates. Takes a lookup instead of an array so
 /// a library of any size can be shown without copying it.
 struct PhotoGrid: View {
     let count: Int
@@ -20,9 +20,7 @@ struct PhotoGrid: View {
         ScrollViewReader { scroller in
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 2) {
-                    ForEach(0..<count, id: \.self) { index in
-                        cell(at: index)
-                    }
+                    ForEach(0..<count, id: \.self) { cell(at: $0) }
                 }
             }
             .onAppear {
@@ -116,7 +114,7 @@ struct AlbumGrid: View {
                         }
                         .lineLimit(1)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressButtonStyle())
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("\(album.title), \(album.count) items")
@@ -147,28 +145,120 @@ struct AlbumCover: View {
     }
 }
 
-/// Full-screen browsing. Doesn't change anything.
+/// Full-screen browsing, with only the photo and previews of the ones around it.
+/// The photo grows out of its place in the grid and shrinks back into it, so show
+/// and hide this without the system's animation. Doesn't change anything.
 struct PhotoViewer: View {
+    private struct Zoom {
+        var scale: CGFloat = 1
+        var offset = CGSize.zero
+        /// The part of the photo that shows, because grids crop photos to squares.
+        var visible: CGSize
+        var opacity: Double = 1
+    }
+
     let count: Int
     let photo: (Int) -> PHAsset
     @State var position: Int
     let albumNames: (PHAsset) -> String?
-    @Environment(\.dismiss) private var dismiss
+    /// Where the photo is on screen in the grid. Nil only fades it in.
+    var openedFrom: CGRect?
+    /// Where a photo goes back to.
+    var closesInto: (Int) -> CGRect? = { _ in nil }
+    let onClose: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isOpen = false
+    @State private var isClosing = false
+    @State private var closingFrame: CGRect?
+    @State private var isShowingInfo = false
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(
-                title: "\((position + 1).formatted()) / \(count.formatted())",
-                subtitle: details,
-                onClose: { dismiss() })
-            SwipePager<EmptyView>(
-                count: count,
-                position: position,
-                photo: photo,
-                onMove: { position = $0 })
-                .padding(.vertical, 16)
+            header
+                .opacity(isOpen ? 1 : 0)
+            GeometryReader { proxy in
+                let zoom = currentZoom(in: proxy.frame(in: .global))
+                pager
+                    .mask {
+                        Rectangle().frame(width: zoom.visible.width, height: zoom.visible.height)
+                    }
+                    .scaleEffect(zoom.scale)
+                    .offset(zoom.offset)
+                    .opacity(zoom.opacity)
+            }
+            .zIndex(1)
+            Filmstrip(count: count, position: position, photo: photo) { position = $0 }
+                .padding(.vertical, 10)
+                .opacity(isOpen ? 1 : 0)
         }
-        .background(Theme.page.ignoresSafeArea())
+        .background(Theme.page.opacity(isOpen ? 1 : 0).ignoresSafeArea())
+        .allowsHitTesting(isOpen)
+        .modifier(ClearBackground())
+        .onAppear {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isOpen = true }
+        }
+        .sheet(isPresented: $isShowingInfo) {
+            InfoView(
+                asset: photo(position),
+                albumNames: albumNames(photo(position)),
+                onClose: { isShowingInfo = false })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var header: some View {
+        ScreenHeader(
+            title: "\((position + 1).formatted()) / \(count.formatted())",
+            subtitle: details,
+            onClose: close,
+            actions: {
+                Button {
+                    isShowingInfo = true
+                } label: {
+                    Image(systemName: "info.circle")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Show details")
+            })
+    }
+
+    private var pager: some View {
+        SwipePager<EmptyView>(
+            count: count,
+            position: position,
+            photo: photo,
+            style: .slides,
+            isActive: isOpen && !isShowingInfo,
+            onMove: { position = $0 })
+    }
+
+    private func currentZoom(in area: CGRect) -> Zoom {
+        if isOpen { return Zoom(visible: area.size) }
+        let gridFrame = isClosing ? closingFrame : openedFrom
+        guard !reduceMotion, let gridFrame else {
+            return Zoom(scale: reduceMotion ? 1 : 0.92, visible: area.size, opacity: 0)
+        }
+        let size = photo(position).fittedSize(in: area.size)
+        let side = max(1, min(size.width, size.height))
+        return Zoom(
+            scale: gridFrame.width / side,
+            offset: CGSize(
+                width: gridFrame.midX - area.midX, height: gridFrame.midY - area.midY),
+            visible: CGSize(width: side, height: side))
+    }
+
+    private func close() {
+        guard isOpen else { return }
+        closingFrame = closesInto(position)
+        isClosing = true
+        withAnimation(.easeOut(duration: 0.22)) { isOpen = false }
+        Task {
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            onClose()
+        }
     }
 
     private var details: String {
@@ -179,27 +269,46 @@ struct PhotoViewer: View {
     }
 }
 
-/// A grid that opens the tapped photo full screen.
-struct BrowsableGrid: View {
-    let photos: PHFetchResult<PHAsset>
+/// Lets the grid show behind the photo while it grows and shrinks. Before iOS
+/// 16.4 the background is plain.
+private struct ClearBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationBackground(.clear)
+        } else {
+            content
+        }
+    }
+}
+
+/// A timeline that opens the tapped photo full screen.
+struct BrowsableTimeline: View {
+    let timeline: PhotoTimeline
     /// Shown with the date when an item is open.
     let albumNames: (PHAsset) -> String?
+    @AppStorage(PhotoLayout.storageKey) private var layout = PhotoLayout.days
     @State private var opened: Opened?
+    @State private var grid = TimelineGridProxy()
 
     private struct Opened: Identifiable {
         let id: Int
+        let frame: CGRect?
     }
 
     var body: some View {
-        PhotoGrid(count: photos.count, photo: { photos.object(at: $0) }) { index in
-            opened = Opened(id: index)
+        TimelineGrid(timeline: timeline, layout: layout, proxy: grid) { index in
+            let frame = grid.frame(ofPhoto: index)
+            withoutAnimation { opened = Opened(id: index, frame: frame) }
         }
         .fullScreenCover(item: $opened) { opened in
             PhotoViewer(
-                count: photos.count,
-                photo: { photos.object(at: $0) },
+                count: timeline.photos.count,
+                photo: { timeline.photos.object(at: $0) },
                 position: opened.id,
-                albumNames: albumNames)
+                albumNames: albumNames,
+                openedFrom: opened.frame,
+                closesInto: { grid.reveal(photo: $0) },
+                onClose: { withoutAnimation { self.opened = nil } })
         }
     }
 }

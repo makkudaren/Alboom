@@ -111,6 +111,14 @@ struct PhotoGroups {
         }
     }
 
+    /// The months of one year that have photos, newest first.
+    func months(in year: PhotoGroup) -> [PhotoGroup] {
+        months.filter { month in
+            guard case .interval(let interval) = month.period else { return false }
+            return year.contains(interval.start)
+        }
+    }
+
     func group(withID id: String) -> PhotoGroup? {
         if id == everything.id { return everything }
         return recent.first { $0.id == id }

@@ -3,7 +3,7 @@ import Photos
 
 struct Album: Identifiable, Equatable {
     let id: String
-    let title: String
+    var title: String
     var count: Int
     var cover: PHAsset?
     /// False for albums synced from a computer, which apps can't change.
@@ -35,7 +35,7 @@ enum PhotoStoreError: LocalizedError {
 /// All reads and writes to the photo library.
 ///
 /// Kept off the main actor because Photos runs change blocks on its own queue.
-/// The only changes made are album membership, new albums and favorites. Photos
+/// The only changes made are album membership, album names, new albums and favorites. Photos
 /// and videos are never deleted or edited: `remove` only takes them out of an
 /// album. Each change is read back, so a failed one is never shown as done.
 enum PhotoStore {
@@ -106,12 +106,14 @@ enum PhotoStore {
             andPredicateWithSubpredicates: [isPhotoOrVideo, isFavorite])))
     }
 
-    /// Everything in an album, in the album's own order.
-    static func items(inAlbum id: String) -> PHFetchResult<PHAsset> {
+    /// Everything in an album, in the album's own order unless sorted by date.
+    static func items(
+        inAlbum id: String, sortedByDate: Bool = false
+    ) -> PHFetchResult<PHAsset> {
         guard let collection = PHAssetCollection.fetchAssetCollections(
             withLocalIdentifiers: [id], options: nil).firstObject
         else { return PHFetchResult<PHAsset>() }
-        return PHAsset.fetchAssets(in: collection, options: nil)
+        return PHAsset.fetchAssets(in: collection, options: sortedByDate ? newestFirst() : nil)
     }
 
     private static func newestFirst(matching predicate: NSPredicate? = nil) -> PHFetchOptions {
@@ -201,6 +203,16 @@ enum PhotoStore {
             throw PhotoStoreError.notSaved
         }
         return created.id
+    }
+
+    /// Changes an album's name. What's in the album stays as it is.
+    static func renameAlbum(_ id: String, to title: String) async throws {
+        let collection = try findAlbum(id)
+        guard collection.canPerform(.rename) else { throw PhotoStoreError.albumMissing }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest(for: collection)?.title = title
+        }
+        guard try findAlbum(id).localizedTitle == title else { throw PhotoStoreError.notSaved }
     }
 
     /// Carries the new identifier out of the change block, which finishes

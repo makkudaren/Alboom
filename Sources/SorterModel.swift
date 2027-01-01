@@ -15,8 +15,8 @@ final class SorterModel: ObservableObject {
     }
 
     private enum Step {
-        case added(PHAsset, albumID: String, position: Int, goalChange: Int)
-        case removed(PHAsset, albumID: String, index: Int?, position: Int, goalChange: Int)
+        case added(PHAsset, albumID: String, position: Int)
+        case removed(PHAsset, albumID: String, index: Int?, position: Int)
         case favorited(PHAsset, wasFavorite: Bool)
     }
 
@@ -39,7 +39,6 @@ final class SorterModel: ObservableObject {
     @Published private(set) var includeSorted = false
 
     @Published private(set) var groups = PhotoGroups()
-    @Published private(set) var goal = DailyGoal()
     /// True while the library is being read or changed. Other changes wait.
     @Published private(set) var isWorking = false
     /// Goes up with every load, so grids know to fetch again.
@@ -95,7 +94,7 @@ final class SorterModel: ObservableObject {
 
     init() {
         #if targetEnvironment(simulator)
-        // Lets the build take a screenshot of each tab, e.g. "--tab=albums".
+        // Opens a tab when launched from the command line, e.g. "--tab=albums".
         for argument in ProcessInfo.processInfo.arguments where argument.hasPrefix("--tab=") {
             tab = Tab(rawValue: String(argument.dropFirst("--tab=".count))) ?? .home
         }
@@ -111,7 +110,6 @@ final class SorterModel: ObservableObject {
 
     func reload() async {
         guard !isWorking else { return }
-        goal.startNewDayIfNeeded()
 
         switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
         case .notDetermined:
@@ -164,10 +162,6 @@ final class SorterModel: ObservableObject {
         if wasAtEnd { position = 0 }
     }
 
-    func setDailyGoal(_ target: Int) {
-        goal.setTarget(target)
-    }
-
     // MARK: - Changing photos
 
     /// Adds the current item to an album. It stays in the albums it's already in.
@@ -192,11 +186,10 @@ final class SorterModel: ObservableObject {
         await perform {
             let index = PhotoStore.index(of: id, inAlbum: album.id)
             try await PhotoStore.remove(photoIDs: [id], fromAlbum: album.id)
-            let goalChange = self.setMembership(photo, albumID: album.id, isMember: false)
+            self.setMembership(photo, albumID: album.id, isMember: false)
             self.updateAlbum(album.id, countBy: -1)
             self.history.append(.removed(
-                photo, albumID: album.id, index: index,
-                position: oldPosition, goalChange: goalChange))
+                photo, albumID: album.id, index: index, position: oldPosition))
             self.notice = Notice(text: "Removed from \(album.title)")
         }
     }
@@ -247,6 +240,32 @@ final class SorterModel: ObservableObject {
         }
     }
 
+    /// Returns what's wrong, or nil if the album was renamed.
+    func rename(_ album: Album, to rawTitle: String) async -> String? {
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { return "An album needs a name." }
+        if title.caseInsensitiveCompare(Album.deleteTitle) == .orderedSame {
+            return "The name \u{201C}\(Album.deleteTitle)\u{201D} is used for things you want to delete. Choose another one."
+        }
+        if let existing = self.album(titled: title), existing.id != album.id {
+            return "There's already an album called \u{201C}\(existing.title)\u{201D}."
+        }
+        guard !isWorking else { return "Another change is still being saved. Try again." }
+
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await PhotoStore.renameAlbum(album.id, to: title)
+        } catch {
+            return error.localizedDescription
+        }
+        if let index = allAlbums.firstIndex(where: { $0.id == album.id }) {
+            allAlbums[index].title = title
+            sortAlbums()
+        }
+        return nil
+    }
+
     func isFavorite(_ photo: PHAsset) -> Bool {
         favoriteChanges[photo.localIdentifier] ?? photo.isFavorite
     }
@@ -270,18 +289,16 @@ final class SorterModel: ObservableObject {
                 self.favoriteChanges[photo.localIdentifier] = wasFavorite
                 self.finishUndo(photo, near: self.position)
 
-            case .added(let photo, let albumID, let oldPosition, let goalChange):
+            case .added(let photo, let albumID, let oldPosition):
                 try await PhotoStore.remove(photoIDs: [photo.localIdentifier], fromAlbum: albumID)
-                self.setMembership(
-                    photo, albumID: albumID, isMember: false, goalChange: -goalChange)
+                self.setMembership(photo, albumID: albumID, isMember: false)
                 self.updateAlbum(albumID, countBy: -1)
                 self.finishUndo(photo, near: oldPosition)
 
-            case .removed(let photo, let albumID, let index, let oldPosition, let goalChange):
+            case .removed(let photo, let albumID, let index, let oldPosition):
                 let isNew = try await PhotoStore.add(
                     photoID: photo.localIdentifier, toAlbum: albumID, at: index)
-                self.setMembership(
-                    photo, albumID: albumID, isMember: true, goalChange: -goalChange)
+                self.setMembership(photo, albumID: albumID, isMember: true)
                 self.updateAlbum(albumID, countBy: isNew ? 1 : 0)
                 self.finishUndo(photo, near: oldPosition)
             }
@@ -313,7 +330,7 @@ final class SorterModel: ObservableObject {
     /// `isNew` is false if the item turned out to be in the album already. Undo
     /// isn't offered then, because it would take out something the user put there.
     private func finishAdding(_ photo: PHAsset, albumID: String, isNew: Bool) {
-        let goalChange = setMembership(photo, albumID: albumID, isMember: true)
+        setMembership(photo, albumID: albumID, isMember: true)
         updateAlbum(albumID, countBy: isNew ? 1 : 0)
 
         // The user may have swiped on while the change was being saved.
@@ -325,18 +342,13 @@ final class SorterModel: ObservableObject {
             if index < position { position -= 1 }
         }
         if isNew {
-            history.append(.added(
-                photo, albumID: albumID, position: index, goalChange: goalChange))
+            history.append(.added(photo, albumID: albumID, position: index))
         }
     }
 
     /// Records that an item was added to or taken out of an album. Progress only
-    /// moves when an item gets its first album or loses its last one. Returns the
-    /// change to the daily goal, which undo passes back in reverse.
-    @discardableResult
-    private func setMembership(
-        _ photo: PHAsset, albumID: String, isMember: Bool, goalChange: Int? = nil
-    ) -> Int {
+    /// moves when an item gets its first album or loses its last one.
+    private func setMembership(_ photo: PHAsset, albumID: String, isMember: Bool) {
         let id = photo.localIdentifier
         let wasSorted = isSorted(photo)
         var albumIDs = memberships[id] ?? []
@@ -344,24 +356,24 @@ final class SorterModel: ObservableObject {
         memberships[id] = albumIDs.isEmpty ? nil : albumIDs
 
         let isNowSorted = isSorted(photo)
-        let sortedChange = isNowSorted == wasSorted ? 0 : (isNowSorted ? 1 : -1)
-        if sortedChange != 0 {
-            groups.changeSorted(date: photo.creationDate, by: sortedChange)
+        if isNowSorted != wasSorted {
+            groups.changeSorted(date: photo.creationDate, by: isNowSorted ? 1 : -1)
         }
-        return goal.change(by: goalChange ?? sortedChange)
     }
 
     /// Makes the photo the current one again, adding it back to the batch if needed.
     private func finishUndo(_ photo: PHAsset, near index: Int) {
         history.removeLast()
-        if !includeSorted && isSorted(photo) {
-            // It's back in an album, so it isn't part of an unsorted batch.
-            rebuildQueue()
-        } else if let existing = queue.firstIndex(of: photo) {
-            position = existing
-        } else {
-            position = min(index, queue.count)
-            queue.insert(photo, at: position)
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeOut(duration: 0.25)) {
+            if !includeSorted && isSorted(photo) {
+                // It's back in an album, so it isn't part of an unsorted batch.
+                rebuildQueue()
+            } else if let existing = queue.firstIndex(of: photo) {
+                position = existing
+            } else {
+                position = min(index, queue.count)
+                queue.insert(photo, at: position)
+            }
         }
     }
 
@@ -391,6 +403,10 @@ final class SorterModel: ObservableObject {
 
     private func insertAlbum(id: String, title: String) {
         allAlbums.append(Album(id: id, title: title, count: 0, cover: nil))
+        sortAlbums()
+    }
+
+    private func sortAlbums() {
         allAlbums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 

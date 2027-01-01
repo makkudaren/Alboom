@@ -1,10 +1,22 @@
 import Photos
 import SwiftUI
 
-/// Shows one whole photo, or a still from a video, starting with a quick preview while the full version
-/// loads or downloads from iCloud.
+extension PHAsset {
+    /// The largest size with the item's own proportions that fits.
+    func fittedSize(in area: CGSize) -> CGSize {
+        guard pixelWidth > 0, pixelHeight > 0 else { return area }
+        let size = CGSize(width: pixelWidth, height: pixelHeight)
+        let scale = min(area.width / size.width, area.height / size.height)
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+}
+
+/// Shows one whole photo, or a still from a video. Starts with a quick preview
+/// while the full version loads or downloads from iCloud.
 struct PhotoView: View {
     let asset: PHAsset
+    /// Crops the photo to fill its space, for cards that are changing shape.
+    let fills: Bool
     @StateObject private var loader = PhotoLoader()
 
     var body: some View {
@@ -15,8 +27,7 @@ struct PhotoView: View {
                 if let image = loader.image {
                     Image(uiImage: image)
                         .resizable()
-                        .scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .aspectRatio(contentMode: fills ? .fill : .fit)
                 } else if loader.failed {
                     Text("This couldn't be loaded. If it's stored in iCloud, check your connection.")
                         .font(.footnote)
@@ -89,7 +100,7 @@ struct DurationLabel: View {
 }
 
 @MainActor
-private final class PhotoLoader: ObservableObject {
+final class PhotoLoader: ObservableObject {
     @Published private(set) var image: UIImage?
     @Published private(set) var failed = false
     private var requestID: PHImageRequestID?

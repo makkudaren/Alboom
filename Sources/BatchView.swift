@@ -63,7 +63,8 @@ struct BatchView: View {
                 count: items.count,
                 photo: { [items] in items[$0] },
                 position: opened.id,
-                albumNames: { model.albumNames(of: $0) })
+                albumNames: { model.albumNames(of: $0) },
+                onClose: { withoutAnimation { self.opened = nil } })
         }
     }
 
@@ -75,7 +76,7 @@ struct BatchView: View {
             model.jump(to: photo)
             onClose()
         } else {
-            opened = Opened(id: index)
+            withoutAnimation { opened = Opened(id: index) }
         }
     }
 

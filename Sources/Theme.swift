@@ -39,6 +39,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .frame(minHeight: 44)
             .background(Theme.accent.opacity(configuration.isPressed ? 0.8 : 1))
             .clipShape(RoundedRectangle(cornerRadius: 5))
+            .gives(when: configuration.isPressed)
     }
 }
 
@@ -55,6 +56,16 @@ struct SecondaryButtonStyle: ButtonStyle {
             .clipShape(RoundedRectangle(cornerRadius: 5))
             .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.border, lineWidth: 1))
             .opacity(isEnabled ? 1 : 0.45)
+            .gives(when: configuration.isPressed)
+    }
+}
+
+/// Only shrinks a little while pressed. For covers and icons.
+struct PressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(.primary)
+            .gives(when: configuration.isPressed)
     }
 }
 
@@ -65,6 +76,45 @@ struct RowButtonStyle: ButtonStyle {
             .background(configuration.isPressed ? Theme.pressed : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 5))
     }
+}
+
+extension View {
+    /// Shrinks slightly while pressed.
+    fileprivate func gives(when isPressed: Bool) -> some View {
+        scaleEffect(isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.12), value: isPressed)
+    }
+
+    /// Jumps a little when the value changes, to show where something went.
+    func bumps<Value: Equatable>(when value: Value) -> some View {
+        modifier(Bump(value: value))
+    }
+}
+
+private struct Bump<Value: Equatable>: ViewModifier {
+    let value: Value
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isLarge = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(isLarge ? 1.18 : 1)
+            .onChange(of: value) { _ in
+                guard !reduceMotion else { return }
+                withAnimation(.easeOut(duration: 0.1)) { isLarge = true }
+                Task {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.5)) { isLarge = false }
+                }
+            }
+    }
+}
+
+/// For screens that bring their own animation.
+func withoutAnimation(_ change: () -> Void) {
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction, change)
 }
 
 /// Marks something as included: a check in a circle.
@@ -124,6 +174,7 @@ struct ProgressBar: View {
                 Capsule().fill(Theme.hairline)
                 Capsule().fill(Theme.accent)
                     .frame(width: proxy.size.width * min(1, max(0, fraction)))
+                    .animation(.easeOut(duration: 0.25), value: fraction)
             }
         }
         .frame(height: height)
@@ -133,10 +184,24 @@ struct ProgressBar: View {
 }
 
 /// The bar at the top of a screen, with a Done button when it's a sheet.
-struct ScreenHeader: View {
+struct ScreenHeader<Actions: View>: View {
     let title: String
     let subtitle: String
-    var onClose: (() -> Void)?
+    let onClose: (() -> Void)?
+    /// Buttons before Done.
+    let actions: Actions
+
+    init(
+        title: String,
+        subtitle: String,
+        onClose: (() -> Void)? = nil,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.onClose = onClose
+        self.actions = actions()
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -152,6 +217,7 @@ struct ScreenHeader: View {
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            actions
             if let onClose {
                 Button("Done", action: onClose)
                     .font(.footnote.weight(.medium))
@@ -162,6 +228,12 @@ struct ScreenHeader: View {
         .frame(minHeight: 56)
         .background(Theme.surface.ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) { Theme.hairline.frame(height: 1) }
+    }
+}
+
+extension ScreenHeader where Actions == EmptyView {
+    init(title: String, subtitle: String, onClose: (() -> Void)? = nil) {
+        self.init(title: title, subtitle: subtitle, onClose: onClose, actions: { EmptyView() })
     }
 }
 

@@ -3,8 +3,8 @@ import CryptoKit
 import Photos
 
 /// Sorts real items in the simulator's library, then checks that every
-/// original file is still there and byte for byte the same. The build runs
-/// this with "--self-test" and fails if it doesn't pass.
+/// original file is still there and byte for byte the same. The safety check
+/// workflow runs this with "--self-test" and fails if it doesn't pass.
 @MainActor
 enum SelfTest {
     static var isRequested: Bool {
@@ -17,7 +17,7 @@ enum SelfTest {
 
     static func run(_ model: SorterModel) async {
         Task.detached {
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            try? await Task.sleep(nanoseconds: 150_000_000_000)
             print("SELF-TEST FAILED: timed out")
             exit(1)
         }
@@ -26,7 +26,7 @@ enum SelfTest {
             print("SELF-TEST PASSED")
             exit(0)
         } catch {
-            // Everything on one line, because the build shows only that line.
+            // Everything on one line, because the workflow shows only that line.
             let detail = model.errorMessage.isEmpty ? "" : " App error: \(model.errorMessage)"
             print("SELF-TEST FAILED: \(error).\(detail)")
             exit(1)
@@ -112,6 +112,8 @@ enum SelfTest {
         let original = contents(of: title, in: model)
         try check(original.count == 2 && original.contains(id), "two items weren't added")
 
+        try await rename(title, in: model, contents: original)
+
         model.setIncludeSorted(true)
         try check(model.queue.count == model.group.total, "sorted items aren't in the batch")
         model.jump(to: item)
@@ -140,6 +142,25 @@ enum SelfTest {
         try check(contents(of: title, in: model).isEmpty, "undo left items in the album")
     }
 
+    /// Renames an album and changes the name back.
+    private static func rename(
+        _ title: String, in model: SorterModel, contents original: [String]
+    ) async throws {
+        guard let album = model.albums.first(where: { $0.title == title }) else {
+            throw Failure(description: "the album to rename is missing")
+        }
+        let reserved = await model.rename(album, to: " delete ")
+        try check(reserved != nil, "an album could be renamed to Delete")
+        let problem = await model.rename(album, to: "Self test renamed")
+        try check(problem == nil, "renaming failed: \(problem ?? "")")
+        try check(
+            contents(of: "Self test renamed", in: model) == original,
+            "renaming changed what's in the album")
+        let problemBack = await model.rename(album, to: title)
+        try check(problemBack == nil, "renaming back failed: \(problemBack ?? "")")
+        try check(contents(of: title, in: model) == original, "the album's old name didn't come back")
+    }
+
     private static func contents(of title: String, in model: SorterModel) -> [String] {
         guard let album = model.albums.first(where: { $0.title == title }) else { return [] }
         let items = PhotoStore.items(inAlbum: album.id)
@@ -147,7 +168,7 @@ enum SelfTest {
     }
 
     private static func waitUntilIdle(_ model: SorterModel) async {
-        for _ in 0..<200 where model.phase != .ready || model.isWorking {
+        for _ in 0..<600 where model.phase != .ready || model.isWorking {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }

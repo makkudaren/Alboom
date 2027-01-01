@@ -23,16 +23,18 @@ const icons = {
   check: '<path d="M5 13l4 4L19 7"/>',
   tray: '<path d="M3 13l3-8h12l3 8v6H3zM3 13h5l1.5 3h5L16 13h5"/>',
   photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l6-6 4 4 2-2 4 4"/>',
+  calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
+  updown: '<path d="M8 9l4-4 4 4M8 15l4 4 4-4"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
   play: '<path d="M8 5l11 7-11 7z" fill="currentColor"/>',
   video: '<path d="M3 6h12v12H3zM15 10l6-3v10l-6-3z" fill="currentColor"/>',
 };
 const icon = (name, extra = '') => `<svg class="icon ${extra}" viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
 
-// MARK: Model (SorterModel.swift, PhotoGroup.swift, DailyGoal.swift)
+// MARK: Model (SorterModel.swift, PhotoGroup.swift)
 
 const DELETE = 'Delete';
 const TABS = { home: ['Home', 'house'], organize: ['Organize', 'stack'], photos: ['Photos', 'grid'], albums: ['Albums', 'folder'] };
-const GOALS = [10, 25, 50, 100, 200];
 
 let state;
 
@@ -50,15 +52,17 @@ function start(library, phase = 'ready') {
     queue: [],
     position: 0,
     history: [],
-    goal: { target: 25, done: 0 },
     span: 'months',
+    yearID: null,
     filter: 'timeline',
+    layout: 'days',
     batchFilter: 'all',
     includeSorted: false,
+    albumID: null,
     sheet: null,
     viewer: null,
+    info: null,
     dialog: null,
-    goalMenu: false,
     selected: new Set(),
     busy: false,
   };
@@ -120,7 +124,6 @@ const openGroup = () => allGroups().find((g) => g.id === state.groupID) || state
 
 function changeSorted(item, by) {
   for (const g of allGroups()) if (g.contains(item.date)) g.sorted += by;
-  state.goal.done = Math.max(0, state.goal.done + by);
 }
 
 function rebuildQueue() {
@@ -136,9 +139,10 @@ function rebuildQueue() {
 function addAlbum(title) {
   const album = { id: 'album-' + Math.random().toString(36).slice(2), title, items: [] };
   state.albums.push(album);
-  state.albums.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
+  sortAlbums();
   return album;
 }
+const sortAlbums = () => state.albums.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
 const albumTitled = (title) => state.albums.find((a) => a.title.toLowerCase() === title.toLowerCase());
 
 /// Changes one album and keeps the counts right. Progress only moves when an
@@ -158,7 +162,8 @@ function fileIntoAlbum(title) {
   const item = current();
   if (!item || !title.trim() || isIn(item, title.trim())) return;
   const album = albumTitled(title.trim()) || addAlbum(title.trim());
-  state.history.push({ kind: 'added', item, album, position: state.position, goal: state.goal.done });
+  state.history.push({ kind: 'added', item, album, position: state.position });
+  state.bumped = album.title;
   setMembership(item, album, true);
   if (state.includeSorted) state.position += 1;
   else state.queue.splice(state.position, 1);
@@ -167,7 +172,7 @@ function fileIntoAlbum(title) {
 function removeFromAlbum(title) {
   const item = current();
   const album = albumTitled(title);
-  state.history.push({ kind: 'removed', item, album, index: album.items.indexOf(item.id), position: state.position, goal: state.goal.done });
+  state.history.push({ kind: 'removed', item, album, index: album.items.indexOf(item.id), position: state.position });
   setMembership(item, album, false);
 }
 
@@ -176,6 +181,7 @@ function toggleFavorite() {
   if (!item) return;
   state.history.push({ kind: 'favorite', item, was: item.favorite });
   item.favorite = !item.favorite;
+  state.bumped = 'favorite';
 }
 
 function undo() {
@@ -184,12 +190,21 @@ function undo() {
   if (step.kind === 'favorite') step.item.favorite = step.was;
   if (step.kind === 'added') setMembership(step.item, step.album, false);
   if (step.kind === 'removed') setMembership(step.item, step.album, true, step.index);
-  if ('goal' in step) state.goal.done = step.goal;
 
   if (!state.includeSorted && isSorted(step.item)) { rebuildQueue(); return; }
   const existing = state.queue.indexOf(step.item);
   state.position = existing >= 0 ? existing : Math.min(step.position ?? state.position, state.queue.length);
   if (existing < 0) state.queue.splice(state.position, 0, step.item);
+}
+
+/// Returns what's wrong with the name, or nothing if the album was renamed.
+function renameAlbum(album, title) {
+  if (!title) return 'Enter a name.';
+  if (title.toLowerCase() === DELETE.toLowerCase()) return 'That name is used for things you want to delete. Choose another one.';
+  const existing = albumTitled(title);
+  if (existing && existing !== album) return `There's already an album called \u201c${existing.title}\u201d.`;
+  album.title = title;
+  sortAlbums();
 }
 
 function putBack(ids) {
@@ -204,11 +219,11 @@ function putBack(ids) {
 // MARK: Shared pieces (Theme.swift, Grids.swift)
 
 const bar = (done, total, extra = '') =>
-  `<div class="bar ${extra}" aria-hidden="true"><i style="width:${total ? Math.min(100, (done / total) * 100) : 0}%"></i></div>`;
+  `<div class="bar ${extra}" data-key="bar" aria-hidden="true"><i data-key="fill" style="width:${total ? Math.min(100, (done / total) * 100) : 0}%"></i></div>`;
 
-const header = (title, subtitle, close) => `
+const header = (title, subtitle, close, extra = '') => `
   <header class="header"><div><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div>
-  ${close ? `<button class="link" data-act="${close}">Done</button>` : ''}</header>`;
+  ${extra}${close ? `<button class="link" data-act="${close}">Done</button>` : ''}</header>`;
 
 const message = (iconName, title, text, action, act, extra = '') => `
   <div class="message"><span class="tile">${icon(iconName)}</span><h3>${esc(title)}</h3><p>${esc(text)}</p>
@@ -234,7 +249,61 @@ const albumGrid = (act, item) => `<div class="scroll" data-scroll="albums-${act}
 
 const memberCover = (album, item) => `<span class="cover">${cover(album)}${isIn(item, album.title) ? `<span class="tick">${icon('check')}</span>` : ''}</span>`;
 
-const gridSlot = (name) => `<div class="scroll grid" data-grid="${name}" data-scroll="grid-${name}"></div>`;
+/// The Photos tab and albums are separated by day. Other grids aren't.
+const isTimeline = (name) => name === 'library' || name === 'album';
+
+/// Days, with a title for each, or one unbroken grid like in Apple's Photos.
+/// The button shows the layout it switches to.
+const layoutButton = () => (state.layout === 'days'
+  ? `<button class="square accent" data-act="layout" data-id="grid" aria-label="Show as a grid">${icon('grid')}</button>`
+  : `<button class="square accent" data-act="layout" data-id="days" aria-label="Separate by date">${icon('calendar')}</button>`);
+const isByDay = (name) => isTimeline(name) && state.layout === 'days';
+const columnsOf = (name) => (isTimeline(name) && state.layout === 'grid' ? 3 : 4);
+
+const gridSlot = (name) => `<div class="grid-slot ${state.fresh === 'grid' ? 'fresh' : ''}"><div class="scroll grid" data-grid="${name}" data-scroll="grid-${name}"></div>
+  ${isTimeline(name) ? `<div class="scrubber" aria-hidden="true"><span></span><i>${icon('updown')}</i></div>` : ''}</div>`;
+
+// Made once, because creating one for every day is slow.
+const monthTitle = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric' });
+const shortDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const dayTitleFormat = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+
+/// Splits a timeline into rows: month titles, day titles and lines of photos.
+/// Other grids are only lines of photos.
+function gridRows(name, list, cell) {
+  const rows = [];
+  let y = 0;
+  const push = (height, row) => { rows.push({ y, height, ...row }); y += height; };
+  const columns = columnsOf(name);
+  const pushPhotos = (first, last) => {
+    for (let i = first; i < last; i += columns) push(cell, { first: i, last: Math.min(i + columns, last) });
+  };
+  if (!isByDay(name)) {
+    pushPhotos(0, list.length);
+    return { rows, height: y };
+  }
+  const now = new Date();
+  const dayOf = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const today = dayOf(now);
+  const yesterday = dayOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  let month = '';
+  for (let first = 0; first < list.length;) {
+    const { date } = list[first];
+    const day = dayOf(date);
+    let last = first + 1;
+    while (last < list.length && dayOf(list[last].date) === day) last += 1;
+    const title = monthTitle.format(date);
+    const isNewMonth = title !== month;
+    if (isNewMonth) push(rows.length ? 64 : 48, { month: title, index: first });
+    month = title;
+    const dayTitle = day === today ? 'Today' : day === yesterday ? 'Yesterday'
+      : dayTitleFormat.format(date);
+    push(isNewMonth ? 32 : 48, { day: dayTitle, index: first, isFirst: isNewMonth });
+    pushPhotos(first, last);
+    first = last;
+  }
+  return { rows, height: y };
+}
 
 /// Only draws the rows on screen, so 40,000 items stay fast.
 function mountGrid(element) {
@@ -242,40 +311,129 @@ function mountGrid(element) {
   const list = gridItems(name);
   const inner = document.createElement('div');
   element.append(inner);
+  const columns = columnsOf(name);
+  const cell = element.clientWidth / columns;
+  const { rows, height } = gridRows(name, list, cell);
+  inner.style.height = height + 'px';
   let shown = '';
-  const size = () => element.clientWidth / 4;
+  let lastTop;
+  let settling;
+
+  /// The first row that ends below a point.
+  const rowAt = (y) => {
+    let [low, high] = [0, rows.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (rows[middle].y + rows[middle].height > y) high = middle; else low = middle + 1;
+    }
+    return low;
+  };
+
+  const photo = (i, y, isPassing) => {
+    const item = list[i];
+    const isSelected = name === 'delete' && state.selected.has(item.id);
+    const isCurrent = name === 'batch' && item === current();
+    const albums = name === 'batch' && isSorted(item) ? albumsWith(item) : [];
+    const isDeleted = albums.some(isDeleteAlbum);
+    const names = albums.map((album) => album.title).join(', ');
+    const column = (i - rows[rowAt(y)].first) % columns;
+    return `<button class="cell ${isSelected || isCurrent ? 'outlined' : ''} ${albums.length ? 'filed' : ''}" data-act="grid" data-grid-name="${name}" data-index="${i}"
+      aria-label="${item.type === 'video' ? 'Video' : 'Photo'} ${i + 1}${name === 'batch' ? (names ? `, in ${esc(names)}` : ', not in an album') : ''}" ${name === 'delete' ? `aria-pressed="${isSelected}"` : ''}
+      style="width:${cell - 2}px;height:${cell - 2}px;transform:translate(${column * cell}px,${y}px)">
+      ${isPassing ? '<span class="thumb"></span>' : thumb(item, true)}${isSelected ? `<span class="tick">${icon('check')}</span>` : ''}
+      ${albums.length ? `<span class="tick top ${isDeleted ? 'red' : ''}">${icon(isDeleted ? 'trash' : 'check')}</span><span class="album-name">${esc(names)}</span>` : ''}</button>`;
+  };
 
   const draw = () => {
-    const cell = size();
-    const first = Math.max(0, Math.floor(element.scrollTop / cell) - 2) * 4;
-    const last = Math.min(list.length, Math.ceil((element.scrollTop + element.clientHeight) / cell + 2) * 4);
+    const first = rowAt(element.scrollTop - 200);
+    const last = Math.min(rows.length, rowAt(element.scrollTop + element.clientHeight + 200) + 1);
     if (shown === `${first}-${last}`) return;
     shown = `${first}-${last}`;
-    inner.style.height = Math.ceil(list.length / 4) * cell + 'px';
-    let html = '';
-    for (let i = first; i < last; i++) {
-      const item = list[i];
-      const isSelected = name === 'delete' && state.selected.has(item.id);
-      const isCurrent = name === 'batch' && item === current();
-      const albums = name === 'batch' && isSorted(item) ? albumsWith(item) : [];
-      const isDeleted = albums.some(isDeleteAlbum);
-      const names = albums.map((album) => album.title).join(', ');
-      html += `<button class="cell ${isSelected || isCurrent ? 'outlined' : ''} ${albums.length ? 'filed' : ''}" data-act="grid" data-grid-name="${name}" data-index="${i}"
-        aria-label="${item.type === 'video' ? 'Video' : 'Photo'} ${i + 1}${name === 'batch' ? (names ? `, in ${esc(names)}` : ', not in an album') : ''}" ${name === 'delete' ? `aria-pressed="${isSelected}"` : ''}
-        style="width:${cell - 2}px;height:${cell - 2}px;transform:translate(${(i % 4) * cell}px,${Math.floor(i / 4) * cell}px)">
-        ${thumb(item, true)}${isSelected ? `<span class="tick">${icon('check')}</span>` : ''}
-        ${albums.length ? `<span class="tick top ${isDeleted ? 'red' : ''}">${icon(isDeleted ? 'trash' : 'check')}</span><span class="album-name">${esc(names)}</span>` : ''}</button>`;
-    }
-    inner.innerHTML = html;
+    // Pictures that are rushed past wait until the scrolling slows down.
+    const isPassing = Math.abs(element.scrollTop - lastTop) > element.clientHeight;
+    lastTop = element.scrollTop;
+    clearTimeout(settling);
+    if (isPassing) settling = setTimeout(element.redraw, 100);
+    inner.innerHTML = rows.slice(first, last).map((row) => {
+      const style = `style="height:${row.height}px;transform:translateY(${row.y}px)"`;
+      if (row.month) return `<h3 class="month" ${style}>${row.month}</h3>`;
+      if (row.day) return `<h4 class="day ${row.isFirst ? 'first' : ''}" ${style}>${row.day}</h4>`;
+      let html = '';
+      for (let i = row.first; i < row.last; i++) html += photo(i, row.y, isPassing);
+      return html;
+    }).join('');
   };
-  inner.style.height = Math.ceil(list.length / 4) * size() + 'px';
   if (name === 'batch' && !(name in gridSeen)) {
-    element.scrollTop = Math.floor(Math.max(0, list.indexOf(current())) / 4) * size() - element.clientHeight / 2 + size() / 2;
+    const index = Math.max(0, list.indexOf(current()));
+    const row = rows.find((r) => index < r.last);
+    element.scrollTop = row.y - element.clientHeight / 2 + cell / 2;
     gridSeen[name] = true;
   }
+  const rowOf = (index) => rows.find((row) => index < row.last);
+  // Keeps the same photos on screen when the layout changes.
+  if (state.keepIndex !== undefined && isTimeline(name)) {
+    element.scrollTop = state.keepIndex ? rowOf(state.keepIndex).y : 0;
+    state.keepIndex = undefined;
+  }
+  element.firstShown = () => {
+    const row = rows[Math.min(rows.length - 1, rowAt(element.scrollTop + cell / 2))];
+    return row.first ?? row.index;
+  };
+  /// Scrolls to an item if it's out of view, and returns where it is.
+  element.reveal = (index) => {
+    const row = rowOf(index);
+    if (row.y < element.scrollTop || row.y + row.height > element.scrollTop + element.clientHeight) {
+      element.scrollTop = row.y - (element.clientHeight - cell) / 2;
+      element.redraw();
+    }
+    return $(`.cell[data-index="${index}"]`, element)?.getBoundingClientRect();
+  };
   element.addEventListener('scroll', draw, { passive: true });
-  element.redraw = () => { shown = ''; draw(); };
+  element.redraw = () => { shown = ''; lastTop = element.scrollTop; draw(); };
   draw();
+  if (isTimeline(name)) {
+    mountScrubber(element, (y) => {
+      const row = rows[Math.min(rows.length - 1, rowAt(y))];
+      return shortDate.format(list[row.first ?? row.index].date);
+    });
+  }
+}
+
+/// The handle beside a timeline. It shows up while scrolling, with the date at
+/// that height, and can be dragged to scroll through time.
+function mountScrubber(element, dateAt) {
+  const scrubber = $('.scrubber', element.parentElement);
+  const [label, handle] = scrubber.children;
+  const mounted = performance.now();
+  const limit = element.scrollHeight - element.clientHeight;
+  const track = element.clientHeight - scrubber.offsetHeight;
+  if (limit <= 0) return;
+  let grab = null;
+  let timer;
+
+  const show = () => {
+    const part = Math.min(1, Math.max(0, element.scrollTop / limit));
+    scrubber.style.transform = `translateY(${part * track}px)`;
+    label.textContent = dateAt(element.scrollTop + part * element.clientHeight);
+    scrubber.classList.add('on');
+    clearTimeout(timer);
+    if (grab === null) timer = setTimeout(() => scrubber.classList.remove('on'), 1500);
+  };
+  element.addEventListener('scroll', () => {
+    // Putting the scroll position back after a redraw isn't the user scrolling.
+    if (performance.now() - mounted > 100) show();
+  }, { passive: true });
+  handle.onpointerdown = (event) => {
+    grab = event.clientY - scrubber.getBoundingClientRect().top;
+    handle.setPointerCapture(event.pointerId);
+    show();
+  };
+  handle.onpointermove = (event) => {
+    if (grab === null) return;
+    const y = event.clientY - grab - element.getBoundingClientRect().top;
+    element.scrollTop = Math.min(1, Math.max(0, y / track)) * limit;
+  };
+  handle.onpointerup = handle.onpointercancel = () => { grab = null; show(); };
 }
 let gridSeen = {};
 
@@ -288,7 +446,7 @@ function gridItems(name) {
       && (state.batchFilter === 'all' || isSorted(item) === (state.batchFilter === 'filed')));
   }
   if (name === 'delete') return inAlbum(deleteAlbum());
-  if (name === 'album') return inAlbum(state.albums.find((a) => a.id === state.sheet.albumID));
+  if (name === 'album') return inAlbum(state.albums.find((a) => a.id === state.albumID)).sort((a, b) => b.date - a.date);
   if (state.filter === 'videos') return state.items.filter((i) => i.type === 'video');
   if (state.filter === 'favorites') return state.items.filter((i) => i.favorite);
   return state.items;
@@ -311,8 +469,6 @@ function homeScreen(isSheet) {
   if (!everything.total) {
     return top + `<div class="center">${message('photo', 'Nothing to sort yet', 'Photos and videos you take or save will show up here.', 'Check again', 'reload')}</div>`;
   }
-  const { target, done } = state.goal;
-  const goalText = `${num(done)} of ${num(target)} sorted today`;
   const row = (g) => {
     const isDone = g.total > 0 && g.sorted === g.total;
     const status = !g.total ? 'Nothing here' : isDone ? `All ${num(g.total)} sorted` : `${num(g.sorted)} of ${num(g.total)}`;
@@ -327,17 +483,25 @@ function homeScreen(isSheet) {
       ${left ? `<button class="primary wide" data-act="open" data-id="everything">Sort ${num(left)} unsorted</button>`
         : `<p class="done">${icon('check')}Everything is sorted</p>`}
     </section>
-    <section class="card goal">
-      <div class="split"><h3>Today's goal</h3><button class="link" data-act="goalMenu" aria-label="Change today's goal" aria-expanded="${state.goalMenu}">Change</button></div>
-      ${state.goalMenu ? `<div class="menu">${GOALS.map((n) => `<button data-act="goal" data-id="${n}"><span>${n === target ? icon('check') : ''}</span>${n} a day</button>`).join('')}</div>` : ''}
-      ${bar(done, target)}
-      <p>${done >= target ? icon('check') + 'Goal reached, ' : ''}${goalText}</p>
-    </section>
     <section class="card"><h3 class="title">Recent</h3><div class="rows">${recent.map(row).join('')}</div></section>
-    <section class="card">
+    ${libraryCard(row)}</div></div>`;
+}
+
+/// Months are shown one year at a time. Shorter years leave room below the card,
+/// so the page doesn't jump when the year changes.
+function libraryCard(row) {
+  const { months, years } = state.groups;
+  const monthsOf = (year) => months.filter((month) => month.id.startsWith(`month-${year.title}-`));
+  const at = Math.max(0, years.findIndex((year) => year.id === state.yearID));
+  const isMonths = state.span === 'months';
+  const step = (year, label) => (year ? `<button class="link" data-act="year" data-id="${year.id}" aria-label="Show ${year.title}">${label}</button>` : '<span></span>');
+  const nav = isMonths ? `<div class="years">${step(years[at + 1], `${icon('left')}${years[at + 1]?.title}`)}<h3>${years[at].title}</h3>${step(years[at - 1], `${years[at - 1]?.title}${icon('right')}`)}</div>` : '';
+  const rows = isMonths ? monthsOf(years[at]) : years;
+  const tallest = Math.max(years.length, ...years.map((year) => monthsOf(year).length));
+  return `<div style="min-height:${tallest * 52 + 112}px"><section class="card">
       <div class="segments-wrap">${segments('span', { months: 'Months', years: 'Years' }, state.span)}</div>
-      <div class="rows">${state.groups[state.span].map(row).join('')}</div>
-    </section></div></div>`;
+      ${nav}<div class="rows ${state.fresh === 'rows' ? 'fresh' : ''}">${rows.map(row).join('')}</div>
+    </section></div>`;
 }
 
 const segments = (act, options, selected) => `<div class="segments">${Object.entries(options).map(([id, title]) =>
@@ -349,21 +513,22 @@ function organizeScreen() {
   const item = current();
   const deleted = deleteAlbum()?.items.length || 0;
   const title = group.id === 'everything' && state.includeSorted ? 'Everything' : group.title;
-  const place = item ? `<b>${num(state.position + 1)} / ${num(state.queue.length)}</b>${item.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : '';
-  return `<div class="organize">
+  const place = item ? `<b>${num(state.position + 1)} / ${num(state.queue.length)}</b>${shortDate.format(item.date)}` : '';
+  return `<div class="organize" data-key="organize">
     <div class="topbar">
       <button class="home" data-act="tab" data-id="home" aria-label="Back to home">${icon('left')}Home</button>
       <button class="pill" data-act="sheet" data-id="groups" aria-label="${esc(title)}, choose what to sort"><span>${esc(title)}</span>${icon('down')}</button>
-      <button class="square" data-act="sheet" data-id="delete" aria-label="Delete album, ${items(deleted)}">${icon('trash')}
+      <button class="square ${state.bumped === DELETE ? 'bump' : ''}" data-act="sheet" data-id="delete" aria-label="Delete album, ${items(deleted)}">${icon('trash')}
         ${deleted ? `<span class="badge">${deleted > 999 ? '999+' : deleted}</span>` : ''}</button>
     </div>
     ${bar(group.sorted, group.total, 'thin flat')}
     <div class="info">
-      ${item ? `<button class="square ${item.favorite ? 'starred' : ''}" data-act="favorite" aria-label="${item.favorite ? 'Remove from favorites' : 'Add to favorites'}">${icon('star')}</button><span class="place">${place}</span>` : ''}
+      ${item ? `<button class="square ${item.favorite ? 'starred' : ''} ${state.bumped === 'favorite' ? 'bump' : ''}" data-act="favorite" aria-label="${item.favorite ? 'Remove from favorites' : 'Add to favorites'}">${icon('star')}</button>
+        <button class="square" data-act="info" aria-label="Show details">${icon('info')}</button><span class="place">${place}</span>` : ''}
       ${group.total ? `<button class="switch" role="switch" aria-checked="${state.includeSorted}" data-act="includeSorted">Include sorted<i></i></button>` : ''}
-      ${group.total ? `<button class="link end" data-act="sheet" data-id="batch" aria-label="Show this batch as a grid">${icon('grid')}Grid</button>` : ''}
     </div>
-    ${state.queue.length ? '<div class="pager" data-pager="queue"></div>'
+    ${group.total ? film(state.queue, state.position, 'jump', `<button class="film-grid" data-act="sheet" data-id="batch" aria-label="Show this batch as a grid">${icon('grid')}Grid</button>`) : ''}
+    ${state.queue.length ? '<div class="pager" data-pager="queue" data-key="pager"></div>'
       : `<div class="center">${message('check', 'Nothing left to sort here', 'Everything in this batch is in an album.', 'Choose something else', 'groups',
         group.total ? '<button class="link" data-act="includeSorted">Show sorted ones</button>' : '')}</div>`}
     <div class="strip">
@@ -371,13 +536,31 @@ function organizeScreen() {
         <button class="small" data-act="undo" ${canUndo() ? '' : 'disabled'}>${icon('undo')}Undo</button>
         <button class="small muted" data-act="sheet" data-id="albums" aria-label="Show albums as a grid">${icon('grid')}Grid</button></div>
       <div class="strip-row ${item ? '' : 'off'}" ${item ? '' : 'inert'}>
-        <button class="strip-item fixed" data-act="file" data-title="${DELETE}"><span class="cover"><span class="tile danger">${icon('trash')}</span>${isIn(item, DELETE) ? `<span class="tick red">${icon('check')}</span>` : ''}</span>Delete</button>
         <div class="strip-scroll" data-scroll="strip">
-          ${sortingAlbums().map((a) => `<button class="strip-item" data-act="file" data-title="${esc(a.title)}" aria-label="${esc(a.title)}${isIn(item, a.title) ? ', contains this item' : ''}">${memberCover(a, item)}<span class="name">${esc(a.title)}</span></button>`).join('')}
+          ${sortingAlbums().map((a) => `<button class="strip-item ${state.bumped === a.title ? 'bump' : ''}" data-act="file" data-title="${esc(a.title)}" aria-label="${esc(a.title)}${isIn(item, a.title) ? ', contains this item' : ''}">${memberCover(a, item)}<span class="name">${esc(a.title)}</span><small>${num(a.items.length)}</small></button>`).join('')}
           <button class="strip-item" data-act="newAlbum" data-id="file"><span class="tile accent">${icon('plus')}</span>New album</button>
         </div>
       </div>
     </div></div>`;
+}
+
+// Filmstrip.swift
+const FILM_BLOCK = 30;
+const FILM_STEP = 39;
+
+/// The items around the current one, faded so the current one stands out.
+/// Tapping one goes to it. The range moves on a block at a time, so most swipes
+/// only slide the row along.
+function film(list, position, act, button = '') {
+  const block = Math.floor(position / FILM_BLOCK) * FILM_BLOCK;
+  const first = Math.max(0, block - FILM_BLOCK);
+  const frames = list.slice(first, block + FILM_BLOCK * 2).map((item, i) => {
+    const index = first + i;
+    const isCurrent = index === position;
+    return `<button data-key="${item.id}" data-act="${act}" data-id="${index}" ${isCurrent ? 'class="now" aria-current="true"' : ''}
+      aria-label="${item.type === 'video' ? 'Video' : 'Photo'} ${index + 1}">${thumb(item)}${act === 'jump' && isSorted(item) ? `<span class="tick">${icon('check')}</span>` : ''}</button>`;
+  }).join('');
+  return `<div class="film" data-key="film"><div class="film-scroll" data-key="frames" data-first="${first}" data-at="${Math.min(position, list.length - 1)}">${frames}</div>${button}</div>`;
 }
 
 // BrowseViews.swift
@@ -388,19 +571,27 @@ function photosScreen() {
     favorites: 'Pull a photo or video down while sorting to make it a favorite.',
   };
   const count = gridItems('library').length;
-  return header('Photos', items(count))
+  return header('Photos', items(count), '', layoutButton())
     + `<div class="segments-wrap">${segments('filter', { timeline: 'Timeline', videos: 'Videos', favorites: 'Favorites' }, state.filter)}</div>`
     + (count ? gridSlot('library') : `<p class="center quiet">${empty[state.filter]}</p>`);
 }
 
 function albumsScreen() {
+  const album = state.albums.find((a) => a.id === state.albumID);
+  if (album) {
+    return `<div class="page-in ${state.isOpening ? 'opening' : ''}">
+      <header class="header titled"><button class="home" data-act="back" aria-label="Back to albums">${icon('left')}Albums</button>
+        <div><h2>${esc(album.title)}</h2><p>${items(album.items.length)}</p></div>
+        <span class="tools"><button class="link" data-act="rename">Rename</button>${album.items.length ? layoutButton() : ''}</span></header>
+      ${album.items.length ? gridSlot('album') : '<p class="center quiet">This album is empty. Add to it from the Organize tab.</p>'}</div>`;
+  }
   const count = sortingAlbums().length;
   return header('Albums', count === 1 ? '1 album' : `${num(count)} albums`) + (count
     ? albumGrid('album') + '<div class="footer"><button class="secondary wide" data-act="newAlbum" data-id="empty">' + icon('plus') + 'New album</button></div>'
     : `<div class="center">${message('folder', 'No albums yet', 'Albums you create here also show up in the Photos app.', 'New album', 'newAlbum')}</div>`);
 }
 
-function sheetContent({ kind, albumID }) {
+function sheetContent({ kind }) {
   if (kind === 'groups') return homeScreen(true);
   if (kind === 'batch') {
     const { id, title, total, sorted } = openGroup();
@@ -415,11 +606,6 @@ function sheetContent({ kind, albumID }) {
     return header('Sort to album', isSorted(current()) ? 'Tap to add. Tap a checked album to take it out.' : 'Tap an album to add the current item', 'close') + (sortingAlbums().length
       ? albumGrid('pick', current()) + `<div class="footer"><button class="secondary wide" data-act="newAlbum" data-id="file">${icon('plus')}New album</button></div>`
       : `<div class="center">${message('folder', 'No albums yet', 'Create one to file the current item.', 'New album', 'newAlbum')}</div>`);
-  }
-  if (kind === 'album') {
-    const album = state.albums.find((a) => a.id === albumID);
-    return header(album.title, items(album.items.length), 'close')
-      + (album.items.length ? gridSlot('album') : '<p class="center quiet">This album is empty. Add to it from the Organize tab.</p>');
   }
   // DeleteAlbumView.swift
   const count = deleteAlbum()?.items.length || 0;
@@ -436,47 +622,156 @@ function sheetContent({ kind, albumID }) {
 function viewerContent({ list, position }) {
   const date = list[position].date.toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'short' });
   const names = albumsWith(list[position]).map((album) => album.title).join(', ');
-  return header(`${num(position + 1)} / ${num(list.length)}`, names ? `${date} \u00b7 ${names}` : date, 'closeViewer') + '<div class="pager" data-pager="viewer"></div>';
+  return header(`${num(position + 1)} / ${num(list.length)}`, names ? `${date} \u00b7 ${names}` : date, 'closeViewer',
+    `<button class="square" data-act="info" aria-label="Show details">${icon('info')}</button>`) + '<div class="pager" data-pager="viewer" data-key="pager"></div>' + film(list, position, 'jumpViewer');
 }
 
-const dialogContent = ({ mode }) => `<form class="dialog" role="dialog" aria-modal="true" aria-label="New album">
-  <h3>New album</h3>${mode === 'file' ? '<p>The current photo or video will be added to it.</p>' : ''}
-  <input name="title" placeholder="Album name" aria-label="Album name" autocomplete="off" maxlength="80">
-  <div><button type="button" data-act="cancel">Cancel</button><button type="submit">${mode === 'file' ? 'Create and add' : 'Create'}</button></div></form>`;
+// InfoView.swift
+function infoContent(item) {
+  const details = detailsOf(item);
+  const names = albumsWith(item).map((album) => album.title).join(', ');
+  const rows = (list) => `<dl class="card">${list.filter(([, value]) => value).map(([name, value]) => `<div><dt>${name}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
+  return header('Details', item.date.toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' }), 'closeInfo')
+    + `<div class="scroll"><div class="cards">${rows([
+      ['Name', details.name], ['Type', details.type], ['Size', details.size], ['Resolution', details.resolution],
+      ['Length', item.duration ? time(item.duration) : ''], ['Frame rate', details.frameRate], ['Albums', names || 'Not in an album'],
+    ])}${details.camera ? `<h3>Camera</h3>${rows([
+      ['Camera', details.camera], ['Lens', details.lens], ['Aperture', details.aperture], ['Shutter speed', details.shutter], ['ISO', details.iso], ['Focal length', details.focal],
+    ])}` : ''}${details.location ? `<h3>Location</h3><div class="map card" role="img" aria-label="Map"><i></i></div><p class="coordinates">${details.location}</p>` : ''}</div></div>`;
+}
+
+const dialogContent = ({ mode, value = '', error }) => `<form class="dialog" role="dialog" aria-modal="true" aria-label="${mode === 'rename' ? 'Rename album' : 'New album'}">
+  <h3>${mode === 'rename' ? 'Rename album' : 'New album'}</h3>${mode === 'file' ? '<p>The current photo or video will be added to it.</p>' : ''}
+  ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
+  <input name="title" value="${esc(value)}" placeholder="Album name" aria-label="Album name" autocomplete="off" maxlength="80">
+  <div><button type="button" data-act="cancel">Cancel</button><button type="submit">${{ file: 'Create and add', rename: 'Rename' }[mode] || 'Create'}</button></div></form>`;
 
 // MARK: Rendering
 
+/// Puts new HTML in place of the old. Elements with a data-key that were already
+/// there are updated instead of replaced, so they can glide to their new place.
+function update(parent, html) {
+  const next = typeof html === 'string' ? Object.assign(document.createElement('template'), { innerHTML: html }).content : html;
+  const old = new Map([...parent.children].filter((el) => el.dataset.key).map((el) => [el.dataset.key, el]));
+  const wanted = [...next.childNodes].map((node) => {
+    const kept = node.dataset?.key && old.get(node.dataset.key);
+    if (!kept) return node;
+    for (const { name } of [...kept.attributes]) if (!node.hasAttribute(name)) kept.removeAttribute(name);
+    for (const { name, value } of node.attributes) if (kept.getAttribute(name) !== value) kept.setAttribute(name, value);
+    // The pager looks after its own cards.
+    if (!('pager' in kept.dataset) && kept.innerHTML !== node.innerHTML) update(kept, node);
+    return kept;
+  });
+  const staying = new Set(wanted);
+  for (const child of [...parent.childNodes]) if (!staying.has(child)) child.remove();
+  wanted.forEach((node, i) => { if (parent.childNodes[i] !== node) parent.insertBefore(node, parent.childNodes[i] || null); });
+}
+
+let albumsScroll;
+
+/// Everything on the screen and its layers, but not layers on their way out.
+const all = (selector) => document.querySelectorAll(`#screen ${selector}, #layers ${selector}`);
+
+/// Lets a closed sheet, photo or dialog slide or fade away. It can't be used any
+/// more, so nothing has to wait for it.
+function sendAway(layer) {
+  const scrolls = [...layer.querySelectorAll('.scroll')].map((el) => [el, el.scrollTop]);
+  return () => {
+    if (reduceMotion) return;
+    layer.inert = true;
+    layer.classList.remove('still');
+    layer.classList.add('leaving');
+    $('#ghosts').append(layer);
+    for (const [el, top] of scrolls) el.scrollTop = top;
+    setTimeout(() => layer.remove(), 240);
+  };
+}
+
+/// Grows a photo out of its place in the grid, or shrinks it back into it.
+function zoom(layer, item, from, isLeaving) {
+  if (reduceMotion) return;
+  const area = $('.pager', layer);
+  const face = $('.page[data-offset="0"] .face', layer);
+  const box = area.getBoundingClientRect();
+  const size = fit(item, box.width, box.height);
+  const side = Math.min(size.width, size.height);
+  const middle = (rect) => [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  const full = { transform: 'none', clipPath: 'inset(0px)', opacity: 1 };
+  let small = { transform: 'scale(.92)', clipPath: 'inset(0px)', opacity: 0 };
+  if (from) {
+    const [[x, y], [toX, toY]] = [middle(box), middle(from)];
+    small = {
+      transform: `translate(${toX - x}px, ${toY - y}px) scale(${from.width / side})`,
+      clipPath: `inset(${(box.height - side) / 2}px ${(box.width - side) / 2}px)`,
+      opacity: 1,
+    };
+  }
+  area.style.overflow = 'visible';
+  const run = face.animate(isLeaving ? [full, small] : [small, full], {
+    duration: isLeaving ? 220 : 280, easing: 'cubic-bezier(.2, .7, .2, 1)', fill: isLeaving ? 'forwards' : 'none',
+  });
+  if (!isLeaving) run.onfinish = () => { area.style.overflow = ''; };
+}
+
 function render() {
   const scrolls = {};
-  document.querySelectorAll('[data-scroll]').forEach((el) => { scrolls[el.dataset.scroll] = [el.scrollTop, el.scrollLeft]; });
+  all('[data-scroll]').forEach((el) => { scrolls[el.dataset.scroll] = [el.scrollTop, el.scrollLeft]; });
+  // Going back from an album returns to the same place in the list.
+  albumsScroll = scrolls['albums-album'] ??= albumsScroll;
   const isReady = state.phase === 'ready';
   const screens = { home: homeScreen, organize: organizeScreen, photos: photosScreen, albums: albumsScreen };
 
   stopVideo();
-  $('#screen').innerHTML = isReady ? screens[state.tab](false) : welcomeScreen();
+  update($('#screen'), isReady ? screens[state.tab](false) : welcomeScreen());
+  state.isOpening = false;
+  state.fresh = state.bumped = null;
   $('#tabs').hidden = !isReady;
   $('#tabs').innerHTML = Object.entries(TABS).map(([id, [title, name]]) =>
     `<button data-act="tab" data-id="${id}" ${id === state.tab ? 'aria-current="page"' : ''}>${icon(name)}${title}</button>`).join('');
 
   // Layers that were already open don't slide in again.
   const open = new Set([...$('#layers').children].map((el) => el.dataset.layer));
-  const layer = (name, className, html) => `<div class="layer ${className} ${open.has(name) ? 'still' : ''}" data-layer="${name}">${html}</div>`;
-  const covered = state.sheet || state.viewer || state.dialog;
-  $('#layers').innerHTML =
+  const layer = (name, className, html) => `<div class="layer ${className} ${open.has(name) ? 'still' : ''}" data-layer="${name}" ${name === 'viewer' ? 'data-key="viewer"' : ''}>${html}</div>`;
+  const covered = state.sheet || state.viewer || state.info || state.dialog;
+  const leaving = [...$('#layers').children].filter((el) => !state[el.dataset.layer]).map((el) => [el, sendAway(el)]);
+  update($('#layers'),
     (state.sheet ? layer('sheet', 'sheet-layer', `<div class="shade" data-act="close"></div><div class="sheet" role="dialog" aria-modal="true"><span class="handle"></span>${sheetContent(state.sheet)}</div>`) : '')
     + (state.viewer ? layer('viewer', 'viewer', viewerContent(state.viewer)) : '')
-    + (state.dialog ? layer('dialog', 'dialog-layer', dialogContent(state.dialog)) : '');
+    + (state.info ? layer('info', 'sheet-layer', `<div class="shade" data-act="closeInfo"></div><div class="sheet info-sheet" role="dialog" aria-modal="true"><span class="handle"></span>${infoContent(state.info)}</div>`) : '')
+    + (state.dialog ? layer('dialog', 'dialog-layer', dialogContent(state.dialog)) : ''));
   $('#screen').inert = $('#tabs').inert = Boolean(covered);
 
-  document.querySelectorAll('[data-grid]').forEach(mountGrid);
-  document.querySelectorAll('[data-scroll]').forEach((el) => {
+  for (const [, go] of leaving) go();
+  all('[data-grid]').forEach(mountGrid);
+  all('[data-scroll]').forEach((el) => {
     const saved = scrolls[el.dataset.scroll];
     if (saved) [el.scrollTop, el.scrollLeft] = saved;
     el.redraw?.();
   });
-  document.querySelectorAll('[data-pager]').forEach(mountPager);
-  if (state.dialog) $('.dialog input').focus();
+  all('[data-pager]').forEach(mountPager);
+  all('.film-scroll').forEach(centerFilm);
+  if (state.zoomFrom) zoom($('#layers .viewer'), state.viewer.list[state.viewer.position], state.zoomFrom, false);
+  if (state.zoomTo) {
+    const { list, position, grid } = state.zoomTo;
+    const layer = leaving.find(([el]) => el.dataset.layer === 'viewer')?.[0];
+    if (layer) zoom(layer, list[position], [...all(`[data-grid="${grid}"]`)][0]?.reveal(position), true);
+  }
+  state.zoomFrom = state.zoomTo = null;
+  if (state.dialog) $('#layers .dialog input').select();
   history.replaceState(null, '', '#' + state.tab);
+}
+
+/// Slides the row of previews until the current one is in the middle.
+function centerFilm(row) {
+  const [first, at] = [Number(row.dataset.first), Number(row.dataset.at)];
+  const isNew = row.shownFirst === undefined;
+  // Previews were added or removed on the left, so what's on screen moved.
+  if (!isNew) row.scrollLeft += (row.shownFirst - first) * FILM_STEP;
+  row.shownFirst = first;
+  const middle = 24 + (at - first) * FILM_STEP + ($('.now', row) ? 27 : 18);
+  const left = Math.max(0, middle - row.clientWidth / 2);
+  const isFar = Math.abs(left - row.scrollLeft) > row.clientWidth * 2;
+  row.scrollTo({ left, behavior: isNew || isFar || reduceMotion ? 'instant' : 'smooth' });
 }
 
 let toastTimer;
@@ -490,33 +785,41 @@ function toast(text) {
 
 let pager;
 
+/// Draws the current item, the one before it and the next two. Cards that were
+/// already there are kept, so they move to their new place without a flash.
 function mountPager(element) {
   const isQueue = element.dataset.pager === 'queue';
   const list = isQueue ? state.queue : state.viewer.list;
   const position = isQueue ? state.position : state.viewer.position;
   const last = isQueue ? list.length : list.length - 1;
-  const page = (i) => {
-    if (i < 0 || i > last) return '';
-    if (i === list.length) {
-      return `<div class="page" data-offset="${i - position}">${message('tray', "You've reached the end",
-        `${state.includeSorted ? `You've gone through all ${num(list.length)}.` : `${num(list.length)} skipped in this batch.`} Swipe right to go back, or start again from the first one.`, 'Start again', 'restart')}</div>`;
-    }
+  const old = new Map([...element.querySelectorAll('.page')].map((page) => [page.dataset.page, page]));
+  const wasShown = old.size > 0;
+  if (!wasShown) element.innerHTML = '<span class="hint"></span>';
+
+  for (let i = Math.max(0, position - 1); i <= Math.min(last, position + 2); i++) {
     const item = list[i];
-    const media = item.type === 'video' && item.url
-      ? `<video src="${item.url}#t=0.1" preload="metadata" playsinline></video>`
-      : `<img src="${picture(item)}" alt="${item.type === 'video' ? 'Video' : 'Photo'} ${i + 1} of ${list.length}" draggable="false">`;
-    const controls = item.type === 'video'
-      ? `<span class="play">${icon('play')}</span><span class="clock">${item.duration ? time(item.duration) : 'Video'}</span>` : '';
+    const id = item ? item.id : 'end';
+    // A card that flew away starts over, instead of crossing the screen again.
+    let page = old.get(id);
+    if (page?.hasFlown) page = null; else old.delete(id);
+    const isNew = !page;
+    if (isNew) { page = item ? makePage(item) : endPage(); element.append(page); }
+    page.dataset.offset = i - position;
+    page.classList.toggle('entering', isNew && wasShown && i <= position);
+    page.classList.toggle('new', isNew);
+    if (!item) { $('.face', page).innerHTML = endMessage(); continue; }
+
+    $('.face > img', page)?.setAttribute('alt', `${item.type === 'video' ? 'Video' : 'Photo'} ${i + 1} of ${list.length}`);
     const names = isQueue ? albumsWith(item).map((album) => album.title).join(', ') : '';
-    const chip = names ? `<span class="in-album">${icon('check')}<span>In ${esc(names)}</span></span>` : '';
-    return `<div class="page ${item.type}" data-offset="${i - position}">${media}${controls}${chip}</div>`;
-  };
-  element.innerHTML = [position - 1, position, position + 1].map(page).join('') + '<span class="hint"></span>';
-  element.querySelectorAll('.page > img').forEach((img) => {
-    img.onerror = () => img.replaceWith(Object.assign(document.createElement('p'), { className: 'quiet', textContent: "This couldn't be loaded." }));
-  });
-  pager = { element, isQueue, position, last, item: list[position], x: 0, y: 0 };
-  place(false);
+    $('.in-album', page)?.remove();
+    if (names) $('.face', page).insertAdjacentHTML('beforeend', `<span class="in-album">${icon('check')}<span>In ${esc(names)}</span></span>`);
+  }
+  for (const page of old.values()) page.remove();
+  pager = { element, isQueue, position, last, list, item: list[position], x: 0, y: 0 };
+  place(wasShown);
+  // New cards start out in their own shape instead of growing into it.
+  void element.offsetWidth;
+  element.querySelectorAll('.new').forEach((page) => page.classList.remove('new'));
 
   let drag = null;
   element.onpointerdown = (event) => {
@@ -564,13 +867,98 @@ function mountPager(element) {
   };
 }
 
+function makePage(item) {
+  const page = document.createElement('div');
+  page.className = `page ${item.type}`;
+  page.dataset.page = item.id;
+  const media = item.type === 'video' && item.url
+    ? `<video src="${item.url}#t=0.1" preload="metadata" playsinline></video>`
+    : `<img src="${picture(item)}" draggable="false">`;
+  const controls = item.type === 'video'
+    ? `<span class="play">${icon('play')}</span><span class="clock">${item.duration ? time(item.duration) : 'Video'}</span>` : '';
+  page.innerHTML = `<div class="face">${media}${controls}</div>`;
+  // The size of the user's own files is only known once they've loaded.
+  const measure = (width, height) => {
+    if (!item.file || item.width) return;
+    item.width = width;
+    item.height = height;
+    if (pager?.element.contains(page)) place(false);
+  };
+  const [img, video] = [$('.face > img', page), $('.face > video', page)];
+  if (video) video.onloadedmetadata = () => measure(video.videoWidth, video.videoHeight);
+  if (img) {
+    img.onload = () => measure(img.naturalWidth, img.naturalHeight);
+    img.onerror = () => img.replaceWith(Object.assign(document.createElement('p'), { className: 'quiet', textContent: "This couldn't be loaded." }));
+  }
+  return page;
+}
+
+function endPage() {
+  const page = document.createElement('div');
+  page.className = 'page';
+  page.dataset.page = 'end';
+  page.innerHTML = '<div class="face"></div>';
+  return page;
+}
+
+const endMessage = () => message('tray', "You've reached the end",
+  `${state.includeSorted ? `You've gone through all ${num(state.queue.length)}.` : `${num(state.queue.length)} skipped in this batch.`} Swipe right to go back, or start again from the first one.`, 'Start again', 'restart');
+
+/// The largest size with the item's own proportions that fits.
+function fit(item, width, height) {
+  if (!item?.width || !item.height) return { width, height };
+  const scale = Math.min(width / item.width, height / item.height);
+  return { width: item.width * scale, height: item.height * scale };
+}
+
+/// A card has the shape of its photo. While it's under another card it has that
+/// card's shape, and it changes to its own as the top one moves away.
+function cardSize(index, uncovered) {
+  const { element, list } = pager;
+  const [width, height] = [element.clientWidth - 24, element.clientHeight - 16];
+  const own = fit(list[index], width, height);
+  if (uncovered >= 1) return own;
+  const top = fit(list[index - 1], width, height);
+  const between = (a, b) => a + (b - a) * uncovered;
+  return { width: between(top.width, own.width), height: between(top.height, own.height) };
+}
+
+/// Lays the pages out. Full screen, they're side by side. While sorting, they're
+/// a stack of cards. The next one waits behind, the one after it
+/// fades in under that, and the previous one waits off to the left so it can be
+/// swiped back on top.
 function place(animated) {
-  const { element, x, y } = pager;
-  const width = element.clientWidth + 16;
+  const { element, isQueue, x, y, isFiling } = pager;
+  const width = element.clientWidth;
+  const turn = reduceMotion ? 0 : 1;
+  const hasPrevious = pager.position > 0;
+  const back = hasPrevious ? Math.min(1, Math.max(0, x) / width) : 0;
+  const forward = isFiling ? 1 : Math.min(1, Math.max(-x / width, Math.abs(y) / element.clientHeight));
+  const behind = (progress) => `translateY(${(1 - progress) * 24}px) scale(${.94 + progress * .06})`;
   element.classList.toggle('animated', animated && !reduceMotion);
   element.querySelectorAll('.page').forEach((page) => {
     const offset = Number(page.dataset.offset);
-    page.style.transform = `translate(${offset * width + x}px, ${offset === 0 ? y : 0}px)`;
+    page.style.zIndex = 2 - offset;
+    if (isQueue) {
+      // The third card stays hidden behind the second, so it takes its shape.
+      const uncovered = { '-1': 1, 0: 1 - back }[offset] ?? (back ? 0 : forward);
+      const { width: w, height: h } = cardSize(pager.position + Math.min(1, offset), uncovered);
+      Object.assign($('.face', page).style, { width: `${w}px`, height: `${h}px` });
+    }
+    page.style.opacity = '';
+    if (!isQueue) {
+      page.style.transform = `translateX(calc(${offset * 100}% + ${offset * 16 + x}px))`;
+    } else if (offset === 2) {
+      page.style.transform = behind(0);
+      page.style.opacity = forward;
+    } else if (offset === 1) {
+      page.style.transform = behind(back ? 0 : forward);
+      page.style.opacity = 1 - back;
+    } else if (offset === -1) {
+      page.style.transform = `translateX(${(back - 1) * 125}%) rotate(${(back - 1) * 10 * turn}deg)`;
+    } else {
+      page.style.transform = back ? behind(1 - back) : `translate(${x}px, ${y}px) rotate(${(x / width) * 8 * turn}deg)`;
+    }
   });
   const hint = $('.hint', element);
   hint.style.opacity = Math.abs(y) > 24 ? Math.min(1, Math.abs(y) / 120) : 0;
@@ -578,16 +966,10 @@ function place(animated) {
   hint.innerHTML = y < 0 ? icon('trash') + 'Delete' : icon('star') + 'Favorite';
 }
 
-async function move(by) {
+function move(by) {
   const target = Math.min(Math.max(0, pager.position + by), pager.last);
-  const step = target - pager.position;
-  pager.x = -step * (pager.element.clientWidth + 16);
-  place(true);
-  if (!step) return;
-  state.busy = true;
-  stopVideo();
-  await wait(200);
-  state.busy = false;
+  pager.x = 0;
+  if (target === pager.position) { place(true); return; }
   if (pager.isQueue) state.position = target; else state.viewer.position = target;
   render();
 }
@@ -596,6 +978,7 @@ async function trashByGesture() {
   if (isIn(current(), DELETE)) { pager.y = 0; place(true); toast('Already in Delete'); return; }
   state.busy = true;
   pager.y = -pager.element.clientHeight * 1.2;
+  $('.page[data-offset="0"]', pager.element).hasFlown = true;
   place(true);
   await wait(180);
   state.busy = false;
@@ -612,12 +995,21 @@ function tapAlbum(title) {
   toast(`Removed from ${title}`);
 }
 
-/// Shrinks the current item towards the albums, then files it.
+/// Shrinks the current item into the album it was put in, then files it.
 async function fileCurrent(title) {
   if (state.busy || !current()) return;
   if (isIn(current(), title)) { toast(`Already in ${title}`); return; }
   state.busy = true;
-  $('.page[data-offset="0"]')?.classList.add('filing');
+  const page = $('.page[data-offset="0"]', pager.element);
+  const tile = [...all('.strip-item')].find((el) => el.dataset.title === title)?.getBoundingClientRect();
+  const [face, area] = [$('.face', page), pager.element.getBoundingClientRect()];
+  const box = face.getBoundingClientRect();
+  const x = tile ? Math.min(area.right, Math.max(area.left, tile.x + tile.width / 2)) : area.x + area.width / 2;
+  face.style.transformOrigin = `${x - box.x}px ${area.bottom - box.y}px`;
+  page.classList.add('filing');
+  page.hasFlown = true;
+  pager.isFiling = true;
+  place(true);
   await wait(180);
   state.busy = false;
   fileIntoAlbum(title);
@@ -627,14 +1019,18 @@ async function fileCurrent(title) {
 let playing;
 function stopVideo() {
   clearInterval(playing?.timer);
-  playing?.video?.pause();
+  if (!playing) return;
+  const { page, video, length } = playing;
+  page.classList.remove('playing');
+  if (video) { video.pause(); video.currentTime = 0; }
+  $('.clock', page).textContent = length;
   playing = null;
 }
 
 function toggleVideo() {
   const page = $('.page.video[data-offset="0"]', pager.element);
   if (!page) return;
-  if (!playing) playing = { page, elapsed: 0, isOn: false, video: $('video', page) };
+  if (!playing) playing = { page, elapsed: 0, isOn: false, video: $('video', page), length: $('.clock', page).textContent };
   playing.isOn = !playing.isOn;
   page.classList.toggle('playing', playing.isOn);
   clearInterval(playing.timer);
@@ -659,7 +1055,11 @@ function toggleVideo() {
 // MARK: Actions
 
 const actions = {
-  tab(id) { state.tab = id; state.goalMenu = false; },
+  tab(id) {
+    // Like in iOS, tapping the open tab goes back to its first screen.
+    if (id === state.tab) state.albumID = null;
+    state.tab = id;
+  },
   open(id) {
     state.groupID = id;
     state.history = [];
@@ -669,23 +1069,39 @@ const actions = {
     state.sheet = null;
     state.tab = 'organize';
   },
-  span(id) { state.span = id; },
-  filter(id) { state.filter = id; delete gridSeen.library; resetScroll('grid-library'); },
-  batchFilter(id) { state.batchFilter = id; delete gridSeen.batch; resetScroll('grid-batch'); },
-  goalMenu() { state.goalMenu = !state.goalMenu; },
-  goal(id) { state.goal.target = Number(id); state.goalMenu = false; },
+  span(id) { state.span = id; state.fresh = 'rows'; },
+  year(id) { state.yearID = id; state.fresh = 'rows'; },
+  layout(id) {
+    if (id === state.layout) return;
+    state.keepIndex = $('#screen [data-grid]')?.firstShown();
+    state.layout = id;
+    state.fresh = 'grid';
+    resetScroll('grid-library');
+    resetScroll('grid-album');
+  },
+  filter(id) { state.filter = id; state.fresh = 'grid'; delete gridSeen.library; resetScroll('grid-library'); },
+  batchFilter(id) { state.batchFilter = id; state.fresh = 'grid'; delete gridSeen.batch; resetScroll('grid-batch'); },
   sheet(kind) { state.sheet = { kind }; state.batchFilter = 'all'; state.selected.clear(); gridSeen = {}; },
   groups() { actions.sheet('groups'); },
-  close() { state.sheet = null; state.goalMenu = false; },
-  closeViewer() { state.viewer = null; },
+  close() { state.sheet = null; },
+  closeViewer() { state.zoomTo = state.viewer; state.viewer = null; },
   favorite: toggleFavorite,
   undo,
   restart() { state.position = 0; },
+  jump(index) { state.position = Number(index); },
+  jumpViewer(index) { state.viewer.position = Number(index); },
+  info() { state.info = state.viewer ? state.viewer.list[state.viewer.position] : current(); },
+  closeInfo() { state.info = null; },
+  rename() {
+    const album = state.albums.find((a) => a.id === state.albumID);
+    state.dialog = { mode: 'rename', album, value: album.title };
+  },
   allow() { state.phase = 'ready'; },
   reload() { toast('Nothing new yet'); },
   openPhotos() { toast('The real app opens Photos here'); },
   putBack() { putBack(state.selected); state.sheet = null; },
-  album(id) { state.sheet = { kind: 'album', albumID: id }; },
+  album(id) { state.albumID = id; state.isOpening = true; },
+  back() { state.albumID = null; },
   newAlbum(id) { state.dialog = { mode: id === 'file' || state.sheet?.kind === 'albums' ? 'file' : 'empty' }; state.sheet = null; },
   cancel() { state.dialog = null; },
   pick(id) {
@@ -702,7 +1118,7 @@ const actions = {
     rebuildQueue();
     if (wasAtEnd) state.position = 0;
   },
-  grid(_, { gridName, index }) {
+  grid(_, { gridName, index }, button) {
     const list = gridItems(gridName);
     const position = Number(index);
     if (gridName === 'batch' && state.queue.includes(list[position])) {
@@ -712,7 +1128,8 @@ const actions = {
       const { id } = list[position];
       if (!state.selected.delete(id)) state.selected.add(id);
     } else {
-      state.viewer = { list, position };
+      state.viewer = { list, position, grid: gridName };
+      state.zoomFrom = button.getBoundingClientRect();
     }
   },
 };
@@ -722,13 +1139,19 @@ const resetScroll = (name) => $(`[data-scroll="${name}"]`)?.removeAttribute('dat
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-act]');
   if (!button || button.disabled || state.busy) return;
-  if (actions[button.dataset.act](button.dataset.id, button.dataset) !== false) render();
+  if (actions[button.dataset.act](button.dataset.id, button.dataset, button) !== false) render();
 });
 
 document.addEventListener('submit', (event) => {
   event.preventDefault();
   const title = new FormData(event.target).get('title').trim();
-  const { mode } = state.dialog;
+  const { mode, album } = state.dialog;
+  if (mode === 'rename') {
+    const error = renameAlbum(album, title);
+    state.dialog = error ? { mode, album, value: title, error } : null;
+    render();
+    return;
+  }
   state.dialog = null;
   if (title && mode === 'empty' && !albumTitled(title)) addAlbum(title);
   render();
@@ -741,12 +1164,12 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
-    if (state.viewer) state.viewer = null; else state.sheet = null;
+    if (state.info) state.info = null; else if (state.viewer) actions.closeViewer(); else state.sheet = null;
     render();
     return;
   }
   const isSorting = state.phase === 'ready' && state.tab === 'organize' && !state.sheet && state.queue.length;
-  if (state.busy || !(isSorting || state.viewer)) return;
+  if (state.busy || state.info || !(isSorting || state.viewer)) return;
   if (event.key === 'ArrowRight') move(1);
   if (event.key === 'ArrowLeft') move(-1);
   if (state.viewer || !current()) return;
@@ -762,7 +1185,7 @@ const library = $('#library');
 library.value = 'sample';
 library.onchange = () => start(makeLibrary(library.value));
 $('#reset').onclick = () => { location.hash = 'home'; library.value ||= 'sample'; start(makeLibrary(library.value)); };
-$('#welcome').onclick = () => { state.phase = 'needsPermission'; state.sheet = state.viewer = state.dialog = null; render(); };
+$('#welcome').onclick = () => { state.phase = 'needsPermission'; state.sheet = state.viewer = state.info = state.dialog = null; render(); };
 $('#pick').onclick = () => $('#files').click();
 $('#files').onchange = (event) => {
   if (!event.target.files.length) return;
@@ -772,7 +1195,7 @@ $('#files').onchange = (event) => {
   for (const item of files.items.filter((i) => i.type === 'video')) {
     const video = document.createElement('video');
     video.preload = 'metadata';
-    video.onloadedmetadata = () => { item.duration = video.duration; };
+    video.onloadedmetadata = () => { item.duration = video.duration; item.width = video.videoWidth; item.height = video.videoHeight; };
     video.src = item.url;
   }
 };
