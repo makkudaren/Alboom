@@ -19,8 +19,7 @@ struct SwipePager<EndPage: View>: View {
     var style = PagerStyle.cards
     /// Names the albums a photo is in, for a label on it.
     var albumNames: (PHAsset) -> String? = { _ in nil }
-    /// Photos in the Delete album get a thin red line along the top, with a small
-    /// trash icon at its left end.
+    /// Photos in the Delete album get a cut corner with a trash icon.
     var isDeleted: (PHAsset) -> Bool = { _ in false }
     /// The photo flying to an album, if any.
     var filingID: String?
@@ -30,7 +29,8 @@ struct SwipePager<EndPage: View>: View {
     /// False when something covers the pager, so videos stop.
     var isActive = true
     let onMove: (Int) -> Void
-    /// Returns whether the photo moved. If not, it slides back.
+    /// Returns whether the photo moved. If not, it slides back. A photo in the Delete
+    /// album slides back at once, because this takes it out and it stays here.
     var onSwipeUp: ((PHAsset) async -> Bool)?
     var onSwipeDown: (() async -> Void)?
     /// Called with the distance while a photo is dragged up or down. Used instead of
@@ -236,7 +236,7 @@ struct SwipePager<EndPage: View>: View {
                     if let names, !isDeleted { albumLabel(names).opacity(isZoomed ? 0 : 1) }
                 }
                 .overlay {
-                    if isDeleted && !isZoomed { deletedMark(on: asset) }
+                    if isDeleted && !isZoomed { deletedCorner(on: asset) }
                 }
                 .accessibilityAdjustableAction { direction in
                     switch direction {
@@ -247,7 +247,7 @@ struct SwipePager<EndPage: View>: View {
                 }
                 .accessibilityActions {
                     if let onSwipeUp, canChange {
-                        Button("Move to Delete") {
+                        Button(isDeleted ? "Put back" : "Move to Delete") {
                             Task { _ = await onSwipeUp(asset) }
                         }
                     }
@@ -263,25 +263,12 @@ struct SwipePager<EndPage: View>: View {
         return isDeleted ? "\(text), in \(Album.deleteTitle)" : text
     }
 
-    /// Along the photo's own top edge. Slides are larger than their photo.
-    private func deletedMark(on asset: PHAsset) -> some View {
+    /// In the photo's own top right corner. Slides are larger than their photo.
+    private func deletedCorner(on asset: PHAsset) -> some View {
         GeometryReader { proxy in
             let size = style == .cards ? proxy.size : asset.fittedSize(in: proxy.size)
-            ZStack(alignment: .topLeading) {
-                Theme.danger.frame(height: 3)
-                Image(systemName: "trash.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(width: 28, height: 22)
-                    // Only the corner away from the edges is round.
-                    .background {
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Theme.danger)
-                            .padding([.top, .leading], -6)
-                    }
-            }
-                .frame(width: size.width, height: 22, alignment: .topLeading)
-                .clipped()
+            DeletedCorner()
+                .frame(width: size.width, alignment: .trailing)
                 .offset(
                     x: (proxy.size.width - size.width) / 2,
                     y: (proxy.size.height - size.height) / 2)
@@ -290,18 +277,17 @@ struct SwipePager<EndPage: View>: View {
     }
 
     private func albumLabel(_ names: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checkmark")
-                .font(.caption2.weight(.bold))
-                .foregroundColor(Theme.accent)
-            Text("In \(names)")
-                .font(.caption.weight(.medium))
-                .foregroundColor(.white)
-                .lineLimit(1)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 9))
+            Text(names)
+                .font(.caption2.weight(.medium))
+                .lineLimit(2)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(Capsule().fill(.black.opacity(0.7)))
+        .foregroundColor(.white)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 11).fill(.black.opacity(0.6)))
         .padding(8)
         .accessibilityHidden(true)
     }
@@ -309,14 +295,16 @@ struct SwipePager<EndPage: View>: View {
     @ViewBuilder
     private var hint: some View {
         if liftedID != nil && abs(dragY) > 24 {
+            let isUp = dragY < 0
+            let putsBack = isUp && position < count && isDeleted(photo(position))
             Label(
-                dragY < 0 ? "Delete" : "Favorite",
-                systemImage: dragY < 0 ? "trash" : "star")
+                putsBack ? "Put back" : isUp ? "Delete" : "Favorite",
+                systemImage: putsBack ? "arrow.uturn.backward" : isUp ? "trash" : "star")
                 .font(.footnote.weight(.semibold))
                 .foregroundColor(.white)
                 .padding(.horizontal, 12)
                 .frame(height: 32)
-                .background(Capsule().fill(dragY < 0 ? Theme.danger : Theme.accent))
+                .background(Capsule().fill(isUp && !putsBack ? Theme.danger : Theme.accent))
                 .opacity(Double(min(1, abs(dragY) / Self.triggerDistance)))
                 .padding(.top, 8)
                 .accessibilityHidden(true)
@@ -463,6 +451,12 @@ struct SwipePager<EndPage: View>: View {
     private func endVertical(_ distance: CGFloat, height: CGFloat) {
         if distance < -Self.triggerDistance, let onSwipeUp {
             let asset = photo(position)
+            guard !isDeleted(asset) else {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { _ = await onSwipeUp(asset) }
+                settle()
+                return
+            }
             isLeaving = true
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             withAnimation(slide) { dragY = -height * 1.2 }

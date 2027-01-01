@@ -31,9 +31,7 @@ struct DeleteAlbumView: View {
                 PhotoGrid(
                     count: photos.count,
                     photo: { photos.object(at: $0) },
-                    selectedIDs: selectedIDs,
-                    // The ones to put back light up again.
-                    mark: { selectedIDs.contains($0.localIdentifier) ? .plain : .deleted }
+                    selectedIDs: selectedIDs
                 ) { index in
                     toggle(photos.object(at: index).localIdentifier)
                 }

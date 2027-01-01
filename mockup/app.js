@@ -88,6 +88,8 @@ const isDeleteTitle = (title) => title.replace(/\s/g, '').toLowerCase() === DELE
 const isDeleteAlbum = (album) => isDeleteTitle(album.title);
 const deleteAlbum = () => state.albums.find(isDeleteAlbum);
 const sortingAlbums = () => state.albums.filter((album) => !isDeleteAlbum(album));
+/// Whether a grid only has what's in the Delete album.
+const showsDeleteAlbum = (grid) => grid === 'delete' || (grid === 'album' && state.albumID === deleteAlbum()?.id);
 const isDeleted = (item) => Boolean(deleteAlbum()?.items.includes(item.id));
 /// The albums an item is in, without the Delete album.
 const albumsOf = (item) => albumsWith(item).filter((album) => !isDeleteAlbum(album));
@@ -263,8 +265,15 @@ const items = (count) => (count === 1 ? '1 item' : `${num(count)} items`);
 /// what's in any other album.
 /// The folder is black on a light picture and white on a dark one. `dim` is how much
 /// of the picture's brightness is left.
-const mark = (item, dim = 1) => (!isSorted(item) ? '' : isDeleted(item) ? '<span class="mark-deleted"></span>'
-  : `<span class="mark-album ${hasBlackIcon(item, dim) ? 'black' : ''}" data-mark="${item.id}" data-dim="${dim}">${icon('folder')}</span>`);
+/// `marksDeleted` is false inside the Delete album.
+function mark(item, { dim = 1, marksDeleted = true } = {}) {
+  if (!isSorted(item)) return '';
+  if (marksDeleted && isDeleted(item)) return markDeleted;
+  if (!albumsOf(item).length) return '';
+  return `<span class="mark-album ${hasBlackIcon(item, dim) ? 'black' : ''}" data-mark="${item.id}" data-dim="${dim}">${icon('folder')}</span>`;
+}
+const markDeleted = `<span class="mark-deleted">${icon('trash')}</span>`;
+const deletedCorner = (style) => `<span class="deleted-corner" style="${style}">${icon('trash')}</span>`;
 
 function hasBlackIcon(item, dim) {
   if (item.corner === undefined) measureCorner(item);
@@ -304,7 +313,7 @@ const albumGrid = (act, item, list = sortingAlbums()) => `<div class="scroll" da
   ${list.map((album) => `<button data-act="${act}" data-id="${album.id}" class="${isIn(item, album.title) ? 'member' : ''}" aria-label="${esc(album.title)}, ${items(album.items.length)}${isIn(item, album.title) ? ', contains this item' : ''}">
     ${memberCover(album, item)}<b>${esc(album.title)}</b><small>${num(album.items.length)}</small></button>`).join('')}</div></div>`;
 
-const memberCover = (album, item) => `<span class="cover">${cover(album)}${isDeleteAlbum(album) ? '<span class="mark-deleted"></span>' : ''}${isIn(item, album.title) ? `<span class="tick">${icon('check')}</span>` : ''}</span>`;
+const memberCover = (album, item) => `<span class="cover">${cover(album)}${isDeleteAlbum(album) ? markDeleted : ''}${isIn(item, album.title) ? `<span class="tick">${icon('check')}</span>` : ''}</span>`;
 
 /// Lets an album be held and dragged to another place, like in AlbumGrid.swift.
 function mountAlbums(element) {
@@ -482,11 +491,10 @@ function mountGrid(element) {
     const albums = name === 'batch' && isSorted(item) ? albumsWith(item) : [];
     const names = albums.map((album) => album.title).join(', ');
     const column = (i - rows[rowAt(y)].first) % columns;
-    return `<button class="cell ${isSelected || isCurrent ? 'outlined' : ''} ${albums.length ? 'filed' : ''} ${isDeleted(item) ? 'deleted' : ''}" data-act="grid" data-grid-name="${name}" data-index="${i}"
+    return `<button class="cell ${isSelected || isCurrent ? 'outlined' : ''}" data-act="grid" data-grid-name="${name}" data-index="${i}"
       aria-label="${item.type === 'video' ? 'Video' : 'Photo'} ${i + 1}${name === 'batch' ? (names ? `, in ${esc(names)}` : ', not in an album') : ''}" ${name === 'delete' ? `aria-pressed="${isSelected}"` : ''}
       style="width:${cell - 2}px;height:${cell - 2}px;transform:translate(${column * cell}px,${y}px)">
-      ${isPassing ? '<span class="thumb"></span>' : thumb(item, true)}${isSelected ? '' : mark(item, albums.length ? .65 : 1)}${isSelected ? `<span class="tick">${icon('check')}</span>` : ''}
-      ${albums.length && !isDeleted(item) ? `<span class="album-name">${esc(names)}</span>` : ''}</button>`;
+      ${isPassing ? '<span class="thumb"></span>' : thumb(item, true)}${mark(item, { marksDeleted: !showsDeleteAlbum(name) })}${isSelected ? `<span class="tick">${icon('check')}</span>` : ''}</button>`;
   };
 
   const draw = () => {
@@ -710,7 +718,7 @@ function film(list, position, act, button = '') {
     const index = first + i;
     const isCurrent = index === position;
     return `<button data-key="${item.id}" data-act="${act}" data-id="${index}" ${isCurrent ? 'class="now" aria-current="true"' : ''}
-      aria-label="${item.type === 'video' ? 'Video' : 'Photo'} ${index + 1}">${thumb(item)}${mark(item, index === position ? 1 : .4)}</button>`;
+      aria-label="${item.type === 'video' ? 'Video' : 'Photo'} ${index + 1}">${thumb(item)}${mark(item, { dim: index === position ? 1 : .4, marksDeleted: !state.viewer || !showsDeleteAlbum(state.viewer.grid) })}</button>`;
   }).join('');
   return `<div class="film" data-key="film"><div class="film-scroll" data-key="frames" data-first="${first}" data-at="${Math.min(position, list.length - 1)}">${frames}</div>${button}</div>`;
 }
@@ -783,7 +791,8 @@ function viewerContent({ list, position }) {
 // PhotoActions.swift
 function photoActions(item) {
   const albums = albumsOf(item);
-  return `<div class="actions"><button data-act="info" aria-label="Show details">${icon('info')}</button>
+  return `<div class="actions"><button data-act="favoriteOpen" class="${item.favorite ? 'starred' : ''}" aria-label="${item.favorite ? 'Remove from favorites' : 'Add to favorites'}">${icon('star')}</button>
+    <button data-act="info" aria-label="Show details">${icon('info')}</button>
     <details class="more"><summary aria-label="Albums">${icon('folder', albums.length ? 'solid' : '')}</summary><div>
       ${albums.length ? '' : '<p>Not in an album</p>'}
       ${albums.map((album) => `<div class="in">${icon('folder', 'solid')}<span>${esc(album.title)}</span><button data-act="unfile" data-title="${esc(album.title)}" aria-label="Remove from ${esc(album.title)}">${icon('x')}</button></div>`).join('')}
@@ -991,13 +1000,13 @@ function mountPager(element) {
     $('.face > img', page)?.setAttribute('alt', `${item.type === 'video' ? 'Video' : 'Photo'} ${i + 1} of ${list.length}`);
     const names = isQueue ? albumsWith(item).map((album) => album.title).join(', ') : '';
     $('.in-album', page)?.remove();
-    $('.deleted-line', page)?.remove();
+    $('.deleted-corner', page)?.remove();
     if (isDeleted(item)) {
-      // Along the photo's own top edge. Full screen, the page is larger than it.
+      // In the photo's own corner. Full screen, the page is larger than it.
       const { width, height } = fit(item, element.clientWidth, element.clientHeight);
-      const edge = isQueue ? '' : `left:${(element.clientWidth - width) / 2}px;right:${(element.clientWidth - width) / 2}px;top:${(element.clientHeight - height) / 2}px`;
-      $('.face', page).insertAdjacentHTML('beforeend', `<span class="deleted-line" style="${edge}"><i>${icon('trash')}</i></span>`);
-    } else if (names) $('.face', page).insertAdjacentHTML('beforeend', `<span class="in-album">${icon('check')}<span>In ${esc(names)}</span></span>`);
+      const edge = isQueue ? '' : `right:${(element.clientWidth - width) / 2}px;top:${(element.clientHeight - height) / 2}px`;
+      $('.face', page).insertAdjacentHTML('beforeend', deletedCorner(edge));
+    } else if (names) $('.face', page).insertAdjacentHTML('beforeend', `<span class="in-album">${icon('folder', 'solid')}<span>${esc(names)}</span></span>`);
   }
   for (const page of old.values()) page.remove();
   pager = { element, isQueue, position, last, list, item: list[position], x: 0, y: 0, zoom: { scale: 1, x: 0, y: 0 } };
@@ -1317,8 +1326,9 @@ function place(animated) {
   });
   const hint = $('.hint', element);
   hint.style.opacity = Math.abs(y) > 24 ? Math.min(1, Math.abs(y) / 120) : 0;
-  hint.className = 'hint ' + (y < 0 ? 'danger' : '');
-  hint.innerHTML = y < 0 ? icon('trash') + 'Delete' : icon('star') + 'Favorite';
+  const putsBack = y < 0 && pager.item && isDeleted(pager.item);
+  hint.className = 'hint ' + (y < 0 && !putsBack ? 'danger' : '');
+  hint.innerHTML = putsBack ? icon('undo') + 'Put back' : y < 0 ? icon('trash') + 'Delete' : icon('star') + 'Favorite';
 }
 
 function move(by) {
@@ -1330,7 +1340,16 @@ function move(by) {
 }
 
 async function trashByGesture() {
-  if (isIn(current(), DELETE)) { pager.y = 0; place(true); toast(`Already in ${DELETE}`); return; }
+  if (isIn(current(), DELETE)) {
+    // It stays here, so it only slides back.
+    pager.y = 0;
+    place(true);
+    removeFromAlbum(DELETE);
+    await wait(200);
+    render();
+    toast(`Removed from ${DELETE}`);
+    return;
+  }
   state.busy = true;
   pager.y = -pager.element.clientHeight * 1.2;
   $('.page[data-offset="0"]', pager.element).hasFlown = true;
@@ -1464,6 +1483,12 @@ const actions = {
   picker() { state.picker = true; },
   closePicker() { state.picker = false; },
   unfile(_, { title }) { setMember(shownItem(), title, false); toast(`Removed from ${title}`); render(); $('.actions .more').open = true; return false; },
+  favoriteOpen() {
+    const item = shownItem();
+    item.favorite = !item.favorite;
+    state.history = state.history.filter((step) => step.item !== item);
+    toast(item.favorite ? 'Added to favorites' : 'Removed from favorites');
+  },
   toggleDeleted() {
     const wasDeleted = isDeleted(shownItem());
     setMember(shownItem(), DELETE, !wasDeleted);

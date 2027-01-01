@@ -165,7 +165,7 @@ enum PhotoStore {
     }
 
     /// Where an item is in an album, or nil if it isn't in it.
-    static func index(of photoID: String, inAlbum albumID: String) -> Int? {
+    static func index(of photoID: String, inAlbum albumID: String) async -> Int? {
         let contents = items(inAlbum: albumID)
         return (0..<contents.count).first {
             contents.object(at: $0).localIdentifier == photoID
@@ -177,6 +177,14 @@ enum PhotoStore {
         let collection = try findAlbum(albumID)
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest(for: collection)?.removeAssets(assets)
+        }
+        // Much faster than going through a large album.
+        if assets.count <= 10 {
+            for index in 0..<assets.count
+            where isItem(assets.object(at: index), inAlbum: albumID) {
+                throw PhotoStoreError.notSaved
+            }
+            return
         }
         let removedIDs = Set(photoIDs)
         let remaining = items(inAlbum: albumID)

@@ -456,6 +456,9 @@ private final class ThumbnailCell: UICollectionViewCell {
     private let imageView = UIImageView()
     private let lengthLabel = UILabel()
     private let shade = UIView()
+    private let trash = UIImageView(image: UIImage(
+        systemName: "trash",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 22)))
     private let albumIcon = UIImageView(image: UIImage(
         systemName: "folder.fill",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 8)))
@@ -479,7 +482,13 @@ private final class ThumbnailCell: UICollectionViewCell {
         shade.frame = contentView.bounds
         shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(shade)
-        albumIcon.layer.shadowOpacity = 0.4
+        // Shows and goes away together with the shade.
+        trash.tintColor = .white.withAlphaComponent(PhotoMark.trashOpacity)
+        trash.contentMode = .center
+        trash.frame = shade.bounds
+        trash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shade.addSubview(trash)
+        albumIcon.layer.shadowOpacity = 0.5
         albumIcon.layer.shadowRadius = 1
         albumIcon.layer.shadowOffset = .zero
         albumIcon.translatesAutoresizingMaskIntoConstraints = false

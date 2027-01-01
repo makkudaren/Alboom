@@ -113,7 +113,8 @@ struct LibraryView: View {
     /// matters here when it has to disappear.
     private var loadID: String {
         let deleted = showsDeleted ? "shown" : "\(model.deleteCount) hidden"
-        return "\(filter.rawValue) \(model.loadCount) \(deleted)"
+        let favorites = filter == .favorites ? model.favoriteSaveCount : 0
+        return "\(filter.rawValue) \(model.loadCount) \(favorites) \(deleted)"
     }
 
     private var subtitle: String {
@@ -291,7 +292,7 @@ private struct AlbumPage: View {
     /// Loads again when something is added to the album or taken out.
     private var loadID: String {
         let deleted = hidesDeleted ? "\(model.deleteCount) hidden" : "shown"
-        return "\(model.loadCount) \(album?.count ?? 0) \(deleted)"
+        return "\(model.loadCount) \(model.savedCount) \(album?.count ?? 0) \(deleted)"
     }
 
     private var moreMenu: some View {
@@ -320,7 +321,9 @@ private struct AlbumPage: View {
     @ViewBuilder
     private var content: some View {
         if let timeline, timeline.photos.count > 0 {
-            BrowsableTimeline(model: model, timeline: timeline)
+            BrowsableTimeline(
+                model: model, timeline: timeline,
+                marksDeleted: album?.isDeleteAlbum != true)
         } else if timeline != nil {
             Text(hidesDeleted && (album?.count ?? 0) > 0
                 ? "Nothing to show. Deleted items are hidden."

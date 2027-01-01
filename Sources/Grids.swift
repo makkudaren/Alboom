@@ -9,8 +9,6 @@ struct PhotoGrid: View {
     /// Outlined, and scrolled to when the grid opens.
     var highlighted: Int?
     var selectedIDs: Set<String> = []
-    /// Names the albums an item is in, to dim and label it. Nil leaves it as it is.
-    var albumNames: (PHAsset) -> String? = { _ in nil }
     var mark: (PHAsset) -> PhotoMark = { _ in .plain }
     let onTap: (Int) -> Void
 
@@ -32,22 +30,13 @@ struct PhotoGrid: View {
     private func cell(at index: Int) -> some View {
         let asset = photo(index)
         let isSelected = selectedIDs.contains(asset.localIdentifier)
-        let names = albumNames(asset)
         let mark = self.mark(asset)
         return Button {
             onTap(index)
         } label: {
-            Thumbnail(asset: asset, showsDuration: names == nil)
-                .overlay {
-                    if names != nil && mark != .deleted { Color.black.opacity(0.35) }
-                }
+            Thumbnail(asset: asset, showsDuration: true)
                 .overlayPreferenceValue(CornerBrightnessKey.self) { brightness in
-                    MarkOverlay(
-                        mark: mark,
-                        brightness: brightness.map { $0 * (names == nil ? 1 : 0.65) })
-                }
-                .overlay {
-                    if let names, mark != .deleted { albumName(names, on: asset) }
+                    MarkOverlay(mark: mark, brightness: brightness)
                 }
                 .overlay {
                     if index == highlighted || isSelected {
@@ -62,28 +51,9 @@ struct PhotoGrid: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label(for: asset, at: index, names: names))
+        .accessibilityLabel("\(asset.mediaType == .video ? "Video" : "Photo") \(index + 1)")
+        .accessibilityValue(mark.accessibilityText ?? "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func label(for asset: PHAsset, at index: Int, names: String?) -> String {
-        let label = "\(asset.mediaType == .video ? "Video" : "Photo") \(index + 1)"
-        guard let names else { return label }
-        return "\(label), in \(names)"
-    }
-
-    private func albumName(_ names: String, on asset: PHAsset) -> some View {
-        Color.clear
-            .overlay(alignment: .topLeading) {
-                if asset.mediaType == .video { DurationLabel(asset: asset) }
-            }
-            .overlay(alignment: .bottomLeading) {
-                Text(names)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .padding(6)
-            }
     }
 }
 
@@ -111,7 +81,8 @@ struct AlbumCover: View {
 /// Full-screen browsing, with only the photo and previews of the ones around it.
 /// The photo grows out of its place in the grid and shrinks back into it, so show
 /// and hide this without the system's animation. Pulling the photo up or down
-/// closes it. The buttons at the top change which albums it's in.
+/// closes it. The buttons at the top make it a favorite and change which albums
+/// it's in.
 struct PhotoViewer: View {
     private enum Sheet: String, Identifiable {
         case info, albums
@@ -130,6 +101,8 @@ struct PhotoViewer: View {
     let count: Int
     let photo: (Int) -> PHAsset
     @State var position: Int
+    /// False for the Delete album, where it's clear that everything is deleted.
+    var marksDeleted = true
     /// Where the photo is on screen in the grid. Nil only fades it in.
     var openedFrom: CGRect?
     /// Where a photo goes back to.
@@ -180,7 +153,8 @@ struct PhotoViewer: View {
             .overlay(alignment: .topTrailing) { albumMenu }
             .zIndex(1)
             Filmstrip(
-                count: count, position: position, photo: photo, mark: model.marker()
+                count: count, position: position, photo: photo,
+                mark: model.marker(marksDeleted: marksDeleted)
             ) { position = $0 }
                 .padding(.vertical, 10)
                 .background(Theme.page.opacity(isZoomed ? 0.8 : 0).ignoresSafeArea())
@@ -245,8 +219,13 @@ struct PhotoViewer: View {
         let current = photo(position)
         return PhotoActions(
             albums: model.albums(of: current),
+            isFavorite: model.isFavorite(current),
             isDeleted: model.isDeleted(current),
             isEnabled: !model.isWorking,
+            onFavorite: {
+                showAlbums(false)
+                toggleFavorite()
+            },
             onInfo: {
                 showAlbums(false)
                 sheet = .info
@@ -298,6 +277,14 @@ struct PhotoViewer: View {
         let current = photo(position)
         change(saying: isMember ? "Added to \(album.title)" : "Removed from \(album.title)") {
             await model.setMember(isMember, current, of: album)
+        }
+    }
+
+    private func toggleFavorite() {
+        let current = photo(position)
+        let isFavorite = model.isFavorite(current)
+        change(saying: isFavorite ? "Removed from favorites" : "Added to favorites") {
+            await model.setFavorite(!isFavorite, current)
         }
     }
 
@@ -416,7 +403,7 @@ struct PhotoViewer: View {
         }
     }
 
-    /// The time and the albums it's in. The red line already shows that it's in the
+    /// The time and the albums it's in. The cut corner already shows that it's in the
     /// Delete album.
     private var details: String {
         let current = photo(position)
@@ -450,6 +437,8 @@ private struct ClearBackground: ViewModifier {
 struct BrowsableTimeline: View {
     @ObservedObject var model: SorterModel
     let timeline: PhotoTimeline
+    /// False for the Delete album, where it's clear that everything is deleted.
+    var marksDeleted = true
     @AppStorage(PhotoLayout.storageKey) private var layout = PhotoLayout.days
     @State private var opened: Opened?
     @State private var grid = TimelineGridProxy()
@@ -464,7 +453,8 @@ struct BrowsableTimeline: View {
 
     var body: some View {
         TimelineGrid(
-            timeline: timeline, layout: layout, proxy: grid, mark: model.marker()
+            timeline: timeline, layout: layout, proxy: grid,
+            mark: model.marker(marksDeleted: marksDeleted)
         ) { index in
             let frame = grid.frame(ofPhoto: index)
             withoutAnimation { opened = Opened(id: index, frame: frame, photos: timeline.photos) }
@@ -475,6 +465,7 @@ struct BrowsableTimeline: View {
                 count: opened.photos.count,
                 photo: { opened.photos.object(at: $0) },
                 position: opened.id,
+                marksDeleted: marksDeleted,
                 openedFrom: opened.frame,
                 closesInto: { reveal($0, of: opened.photos) },
                 onClose: { withoutAnimation { self.opened = nil } })

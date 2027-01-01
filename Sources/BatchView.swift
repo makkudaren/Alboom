@@ -2,7 +2,7 @@ import Photos
 import SwiftUI
 
 /// Everything in the open group as a grid, with the items that are already in an
-/// album dimmed and labelled.
+/// album labelled.
 struct BatchView: View {
     private enum Filter {
         case all, unfiled, filed
@@ -47,7 +47,6 @@ struct BatchView: View {
                     count: items.count,
                     photo: { [items] in items[$0] },
                     highlighted: model.current.flatMap { items.firstIndex(of: $0) },
-                    albumNames: { model.albumNames(of: $0) },
                     mark: model.marker(),
                     onTap: open)
                     // A new grid per filter, so it scrolls to the current item again.

@@ -229,6 +229,10 @@ struct OrganizeView: View {
                     // Undo or the filmstrip may have changed the current item
                     // while this one was sliding away.
                     guard model.current == photo else { return false }
+                    if model.isDeleted(photo), let album = model.deleteAlbum {
+                        await model.remove(from: album)
+                        return false
+                    }
                     return await model.moveToDeleteAlbum()
                 },
                 onSwipeDown: { await model.toggleFavorite() },

@@ -50,6 +50,11 @@ final class SorterModel: ObservableObject {
     @Published private(set) var isWorking = false
     /// Goes up with every load, so grids know to fetch again.
     @Published private(set) var loadCount = 0
+    /// Goes up when a change that showed at once has been saved, so that an open
+    /// album fetches what's in it again.
+    @Published private(set) var savedCount = 0
+    /// Goes up when a favorite has been saved, for the list of favorites.
+    @Published private(set) var favoriteSaveCount = 0
 
     @Published private var allAlbums: [Album] = []
     @Published private var openGroupID = PhotoGroup.everythingID
@@ -107,13 +112,14 @@ final class SorterModel: ObservableObject {
     }
 
     /// Looks up what previews show. Finds the Delete album only once, because grids
-    /// have many previews.
-    func marker() -> (PHAsset) -> PhotoMark {
+    /// have many previews. `marksDeleted` is false inside the Delete album.
+    func marker(marksDeleted: Bool = true) -> (PHAsset) -> PhotoMark {
         let deleteID = deleteAlbum?.id
         return { photo in
             guard let ids = self.memberships[photo.localIdentifier] else { return .plain }
-            if let deleteID, ids.contains(deleteID) { return .deleted }
-            return .inAlbum
+            guard let deleteID, ids.contains(deleteID) else { return .inAlbum }
+            if marksDeleted { return .deleted }
+            return ids.count > 1 ? .inAlbum : .plain
         }
     }
 
@@ -166,7 +172,13 @@ final class SorterModel: ObservableObject {
             }
             items = snapshot.items
             memberships = snapshot.memberships
-            favoriteChanges.removeAll()
+            // An open photo keeps its old values, so its own changes are kept up to
+            // date instead of cleared.
+            if !favoriteChanges.isEmpty {
+                for item in items where favoriteChanges[item.localIdentifier] != nil {
+                    favoriteChanges[item.localIdentifier] = item.isFavorite
+                }
+            }
             allAlbums = snapshot.albums
             sortAlbums()
             groups = snapshot.groups
@@ -238,16 +250,19 @@ final class SorterModel: ObservableObject {
         }
     }
 
-    /// Takes the current item out of one album. The item itself isn't touched.
+    /// Takes the current item out of one album. The item itself isn't touched. Shows at
+    /// once, and `perform` loads the library again if it couldn't be saved.
     func remove(from album: Album) async {
         guard let photo = current, isMember(photo, of: album) else { return }
         let id = photo.localIdentifier
         let oldPosition = position
         await perform {
-            let index = PhotoStore.index(of: id, inAlbum: album.id)
-            try await PhotoStore.remove(photoIDs: [id], fromAlbum: album.id)
             self.setMembership(photo, albumID: album.id, isMember: false)
             self.updateAlbum(album.id, countBy: -1)
+            let index = await PhotoStore.index(of: id, inAlbum: album.id)
+            try await PhotoStore.remove(photoIDs: [id], fromAlbum: album.id)
+            self.updateAlbum(album.id, countBy: 0)
+            self.savedCount += 1
             self.history.append(.removed(
                 photo, albumID: album.id, index: index, position: oldPosition))
             self.notice = Notice(text: "Removed from \(album.title)")
@@ -309,6 +324,17 @@ final class SorterModel: ObservableObject {
         }
     }
 
+    /// Shows at once. `change` loads the library again if it couldn't be saved.
+    func setFavorite(_ isFavorite: Bool, _ photo: PHAsset) async -> String? {
+        guard self.isFavorite(photo) != isFavorite else { return nil }
+        let id = photo.localIdentifier
+        return await change(photo) {
+            self.favoriteChanges[id] = isFavorite
+            try await PhotoStore.setFavorite(isFavorite, photoID: id)
+            self.favoriteSaveCount += 1
+        }
+    }
+
     /// Creates the album if there is none with that name.
     func add(_ photo: PHAsset, toAlbumTitled rawTitle: String) async -> String? {
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -347,11 +373,20 @@ final class SorterModel: ObservableObject {
 
     func putBack(photoIDs: Set<String>) async {
         guard let album = deleteAlbum, !photoIDs.isEmpty else { return }
+        // Shows at once instead of loading the whole library again, which takes
+        // seconds if it's large. `perform` does that only if it couldn't be saved.
         await perform {
+            self.history.removeAll()
+            for photo in self.items
+            where photoIDs.contains(photo.localIdentifier) && self.isMember(photo, of: album) {
+                self.setMembership(photo, albumID: album.id, isMember: false)
+            }
+            self.updateAlbum(album.id, countBy: -photoIDs.count)
+            self.rebuildQueue()
             try await PhotoStore.remove(photoIDs: Array(photoIDs), fromAlbum: album.id)
+            self.updateAlbum(album.id, countBy: 0)
+            self.savedCount += 1
         }
-        history.removeAll()
-        await reload()
     }
 
     func createAlbum(titled rawTitle: String) async {
@@ -413,6 +448,7 @@ final class SorterModel: ObservableObject {
         await perform {
             try await PhotoStore.setFavorite(!wasFavorite, photoID: photo.localIdentifier)
             self.favoriteChanges[photo.localIdentifier] = !wasFavorite
+            self.favoriteSaveCount += 1
             self.history.append(.favorited(photo, wasFavorite: wasFavorite))
         }
     }
@@ -424,6 +460,7 @@ final class SorterModel: ObservableObject {
             case .favorited(let photo, let wasFavorite):
                 try await PhotoStore.setFavorite(wasFavorite, photoID: photo.localIdentifier)
                 self.favoriteChanges[photo.localIdentifier] = wasFavorite
+                self.favoriteSaveCount += 1
                 self.finishUndo(photo, near: self.position)
 
             case .added(let photo, let albumID, let oldPosition):
@@ -558,7 +595,7 @@ final class SorterModel: ObservableObject {
 
     private func updateAlbum(_ id: String, countBy amount: Int) {
         guard let index = allAlbums.firstIndex(where: { $0.id == id }) else { return }
-        allAlbums[index].count += amount
+        allAlbums[index].count = max(0, allAlbums[index].count + amount)
         allAlbums[index].cover = PhotoStore.items(inAlbum: id).lastObject
     }
 }

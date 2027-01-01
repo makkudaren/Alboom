@@ -133,20 +133,21 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .switch[aria-checked="true"] { color: var(--text); }
 .switch[aria-checked="true"] i { background: var(--accent); }
 .switch[aria-checked="true"] i::after { transform: translateX(14px); }
-.deleted-line { position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--danger); pointer-events: none; }
-.deleted-line i { display: flex; align-items: center; justify-content: center; width: 28px; height: 22px; border-radius: 0 0 6px; background: var(--danger); color: #fff; }
-.deleted-line .icon { width: 13px; height: 13px; stroke-width: 2.2; }
+.deleted-corner { position: absolute; top: 0; right: 0; width: 56px; height: 56px; background: linear-gradient(45deg, #0000 50%, #000000d9 50%); color: #fff; pointer-events: none; }
+.deleted-corner .icon { position: absolute; top: 9px; right: 9px; width: 18px; height: 18px; }
 /* What previews show about their item (PhotoMark.swift). */
-.mark-deleted { position: absolute; inset: 0; border-radius: inherit; background: #000000e6; pointer-events: none; }
-.mark-album { position: absolute; right: 5px; top: 5px; display: flex; color: #fff; filter: drop-shadow(0 0 1px #0006); pointer-events: none; }
-.mark-album.black { color: #000; filter: drop-shadow(0 0 1px #fff6); }
+.mark-deleted { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; background: #000000e6; color: #ffffff8c; pointer-events: none; display: flex; align-items: center; justify-content: center; }
+.mark-deleted .icon { width: 26px; height: 26px; stroke-width: 1.6; }
+.film-scroll .mark-deleted .icon { width: 16px; height: 16px; }
+.mark-album { position: absolute; right: 5px; top: 5px; display: flex; color: #fff; filter: drop-shadow(0 0 1px #0008); pointer-events: none; }
+.mark-album.black { color: #000; filter: drop-shadow(0 0 1px #fff8); }
 .mark-album .icon { width: 10px; height: 10px; fill: currentColor; }
 .film-scroll .mark-album { right: 3px; top: 3px; }
 .film-scroll .mark-album .icon { width: 8px; height: 8px; }
 .icon.solid { fill: currentColor; }
 /* The buttons on an open photo (PhotoActions.swift). */
 .header .actions { flex: none; display: flex; margin-right: -10px; }
-.actions > button, .actions summary { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; }
+.actions > button, .actions summary { width: 40px; height: 44px; display: flex; align-items: center; justify-content: center; }
 .actions .more summary, .actions .more button { color: inherit; }
 .actions .icon { width: 21px; height: 21px; }
 .header .actions .more > div { max-height: 560px; overflow-y: auto; border-color: var(--border); border-radius: 12px; box-shadow: 0 4px 24px #0006; }
@@ -164,9 +165,9 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .check { display: flex !important; align-items: center; justify-content: space-between; }
 .more > div > :first-child { border-top: 0; }
 .more p:not(:first-child) { border-top: 1px solid var(--hairline); }
-.in-album { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); height: 28px; padding: 0 10px 0 8px; display: flex; align-items: center; gap: 6px; border-radius: 14px; background: #000b; font-size: 12px; font-weight: 500; }
-.in-album span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.in-album .icon { width: 14px; height: 14px; stroke-width: 3; color: var(--accent); }
+.in-album { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 4px 8px; display: flex; align-items: flex-start; gap: 5px; border-radius: 11px; background: #0009; font-size: 11px; line-height: 14px; font-weight: 500; }
+.in-album span { max-height: 28px; overflow: hidden; }
+.in-album .icon { width: 11px; height: 11px; margin-top: 1px; }
 .cover { position: relative; display: block; border-radius: 8px; }
 .cover .tick { right: 4px; bottom: 4px; }
 .member .thumb, .cover:has(.tick) .thumb { box-shadow: 0 0 0 2px var(--accent); }
@@ -186,7 +187,7 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .animated .face::after { transition: opacity .28s; }
 .new .face::after { transition: none; }
 .face.zooming { transition: scale .3s cubic-bezier(.2, .7, .2, 1), translate .3s cubic-bezier(.2, .7, .2, 1); }
-.zoomed .play, .zoomed .clock, .zoomed .in-album, .zoomed .deleted-line { opacity: 0; }
+.zoomed .play, .zoomed .clock, .zoomed .in-album, .zoomed .deleted-corner { opacity: 0; }
 .filing .face { transform: scale(.12); opacity: 0; }
 .bump > .icon, .bump > .cover { animation: bump .35s; }
 .bump .badge { animation: bump .35s; }
@@ -267,11 +268,6 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .month { font-size: 20px; letter-spacing: -.02em; }
 .day { font-size: 13px; font-weight: 500; color: var(--muted); }
 .day:not(.first)::before { content: ""; position: absolute; top: 10px; left: 12px; right: 12px; border-top: 1px solid var(--hairline); }
-
-/* In the batch grid, filed items are dimmed and labelled. */
-.filed:not(.deleted) .thumb img, .filed:not(.deleted) .thumb video { opacity: .65; }
-.filed .length { bottom: auto; top: 4px; }
-.album-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; font-weight: 600; text-align: left; }
 
 /* Sheets, viewer and dialog */
 .layer { position: absolute; inset: 0; z-index: 5; }

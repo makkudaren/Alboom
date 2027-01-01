@@ -129,6 +129,11 @@ enum SelfTest {
         }
         await model.putBack(photoIDs: Set(ids))
         try check(model.deleteCount == 0, "the Delete album isn't empty")
+        if let album = model.deleteAlbum {
+            try check(
+                PhotoStore.items(inAlbum: album.id).count == 0,
+                "putting back wasn't saved")
+        }
         try check(model.queue.count == total, "putting back didn't return both items")
     }
 
@@ -139,6 +144,13 @@ enum SelfTest {
         var problem = await model.setDeleted(true, item)
         try check(problem == nil && model.isDeleted(item), "deleting failed: \(problem ?? "")")
         try check(model.queue.count == total - 1, "a deleted item stayed in the batch")
+        let wasFavorite = model.isFavorite(item)
+        for isFavorite in [!wasFavorite, wasFavorite] {
+            problem = await model.setFavorite(isFavorite, item)
+            try check(
+                problem == nil && model.isFavorite(item) == isFavorite,
+                "the open item's favorite didn't change: \(problem ?? "")")
+        }
         problem = await model.add(item, toAlbumTitled: "Self test open")
         try check(problem == nil, "adding an open item failed: \(problem ?? "")")
         try check(
@@ -213,6 +225,25 @@ enum SelfTest {
             "removing took out the wrong item")
         await model.undo()
         try check(contents(of: title, in: model) == original, "undo changed the album's order")
+
+        // Swiping up on something deleted takes it out again, and it stays in the batch.
+        await model.moveToDeleteAlbum()
+        model.jump(to: item)
+        try check(model.isDeleted(item), "a sorted item couldn't be deleted")
+        guard let deleteAlbum = model.deleteAlbum else {
+            throw Failure(description: "the Delete album is missing")
+        }
+        await model.remove(from: deleteAlbum)
+        try check(
+            !model.isDeleted(item) && model.current == item && model.deleteCount == 0,
+            "the item wasn't taken out of the Delete album")
+        try check(
+            PhotoStore.items(inAlbum: deleteAlbum.id).count == 0,
+            "taking it out of the Delete album wasn't saved")
+        await model.undo()
+        try check(model.isDeleted(item), "undo didn't delete the item again")
+        await model.undo()
+        try check(!model.isDeleted(item), "undo didn't put the item back")
 
         model.setIncludeSorted(false)
         try check(model.queue.count == total - 2, "sorted items stayed in the batch")

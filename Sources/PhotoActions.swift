@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// The buttons at the top of an open photo: details, albums and delete.
+/// The buttons at the top of an open photo: favorite, details, albums and delete.
 struct PhotoActions: View {
     /// The albums the photo is in, without the Delete album.
     let albums: [Album]
+    let isFavorite: Bool
     let isDeleted: Bool
     let isEnabled: Bool
+    let onFavorite: () -> Void
     let onInfo: () -> Void
     /// Shows or hides the `PhotoAlbumMenu`.
     let onAlbums: () -> Void
@@ -14,6 +16,12 @@ struct PhotoActions: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            Button(action: onFavorite) {
+                icon(isFavorite ? "star.fill" : "star")
+                    .foregroundColor(isFavorite ? .yellow : .primary)
+            }
+            .disabled(!isEnabled)
+            .accessibilityLabel(isFavorite ? "Remove from favorites" : "Add to favorites")
             Button(action: onInfo) { icon("info.circle") }
                 .accessibilityLabel("Show details")
             Button(action: onAlbums) { icon(albums.isEmpty ? "folder" : "folder.fill") }
@@ -34,7 +42,8 @@ struct PhotoActions: View {
 
     private func icon(_ name: String) -> some View {
         Image(systemName: name)
-            .frame(width: 44, height: 44)
+            // A little narrower than usual, to leave room for the date.
+            .frame(width: 40, height: 44)
             .contentShape(Rectangle())
     }
 }

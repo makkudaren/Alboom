@@ -7,7 +7,7 @@ what isn't in any album yet, one at a time.
 - Swipe left to skip and right to bring the last one back.
 - Tap an album to file the current item, or create a new one.
 - Swipe up to move it to an album called "[DELETE]". The app creates that album
-  if you don't have it yet.
+  if you don't have it yet. Swipe up again on something in "[DELETE]" to take it out.
 - Pull down to make it a favorite.
 - Tap a video to play or pause it. Hold a Live Photo to play it. Both play with
   sound, even when the iPhone is set to silent.
@@ -22,17 +22,18 @@ what isn't in any album yet, one at a time.
 
 You can sort everything, or only this week, this month, this day in past years,
 or any single month or year. The batch and your albums can both be shown as
-grids. The batch grid dims and labels what's already in an album, and progress
+grids. Small previews have a tiny folder in the corner if the item is in an album, and progress
 bars show how far you've got. The Photos tab and each album can be split by month
 and day, or shown as one plain grid. Drag the handle that appears at the side to
 scroll through time. Pull an open photo up or down, or
 pinch it small, to go back to the grid. Tap it to hide everything around it.
 
-The buttons at the top of an open photo show its details, show and change which
-albums it's in, and move it to "[DELETE]" or back. What's in that album looks almost
-black everywhere, and has a thin red line and a trash icon at the top when you open it. To hide it
+The buttons at the top of an open photo make it a favorite, show its details, show
+and change which albums it's in, and move it to "[DELETE]" or back. What's in that
+album looks almost black with a faded trash icon everywhere except in the album
+itself. When you open it, only its top right corner looks like that. To hide it
 from the Photos tab and your albums, turn off "Show deleted items" in the menu with
-the three dots. A tiny folder in the corner means that something is in an album.
+the three dots.
 
 To change the order of your albums, tap Reorder on the Organize screen, then hold
 an album and drag it. The Albums tab shows them in the same order. This doesn't change their order in
