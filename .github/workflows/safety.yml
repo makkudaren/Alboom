@@ -84,6 +84,19 @@ jobs:
           xcrun simctl install "$UDID" build/AlbumSorter.app
           # Skip the permission prompt. New simulators come with a few photos.
           xcrun simctl privacy "$UDID" grant photos "$BUNDLE_ID"
+          # On iOS 26 that command saves the permission in an old format, which
+          # Photos treats as never asked. Version 2 is what tapping Allow saves.
+          TCC="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/TCC/TCC.db"
+          GRANTED=$(sqlite3 -cmd ".timeout 5000" "$TCC" "
+            UPDATE access SET auth_version = 2
+              WHERE service = 'kTCCServicePhotos' AND client = '$BUNDLE_ID';
+            SELECT count(*) FROM access
+              WHERE service = 'kTCCServicePhotos' AND client = '$BUNDLE_ID'
+                AND auth_value = 2 AND auth_version = 2;")
+          if [ "$GRANTED" != 1 ]; then
+            echo "::error::The simulator didn't save the photo permission."
+            exit 1
+          fi
           xcrun simctl launch --console-pty "$UDID" "$BUNDLE_ID" --self-test | tee self-test.log || true
           if ! grep -q "SELF-TEST PASSED" self-test.log; then
             REASON=$(grep "SELF-TEST FAILED" self-test.log | head -1 | tr -d '\r' || true)

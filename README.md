@@ -8,7 +8,8 @@ what isn't in any album yet, one at a time.
 - Tap an album to file the current item, or create a new one.
 - Swipe up to move it to an album called "Delete".
 - Pull down to make it a favorite.
-- Tap a video to play or pause it.
+- Tap a video to play or pause it. Hold a Live Photo to play it. Both play with
+  sound, even when the iPhone is set to silent.
 - Undo reverses filing, deleting and favorites.
 - Tap the info button for the date, file size, resolution, camera settings and
   location.
@@ -20,8 +21,12 @@ You can sort everything, or only this week, this month, this day in past years,
 or any single month or year. The batch and your albums can both be shown as
 grids. The batch grid dims and labels what's already in an album, and progress
 bars show how far you've got. The Photos tab and each album can be split by month
-and day, or shown as one plain grid. Drag the handle that appears at the side to scroll through time. You can
-rename an album from its page.
+and day, or shown as one plain grid. Drag the handle that appears at the side to
+scroll through time. Pull an open photo down to go back to the grid.
+
+To change the order of your albums, tap Reorder on the Organize screen, then hold
+an album and drag it. The Albums tab shows them in the same order. This doesn't change their order in
+the Photos app. You can rename an album from its page.
 
 **The app never deletes or edits photos or videos.** It only changes albums and
 favorites. The Delete album is an ordinary album, and the red number on the trash
@@ -73,5 +78,6 @@ Nothing tests the UI, so try it in Appetize after changing it.
   handle. `PhotoDay.swift` splits the photos into days for it.
 - `BatchView.swift`, `DeleteAlbumView.swift`, `BrowseViews.swift` and
   `OverviewView.swift` are the other screens.
-- `Grids.swift`, `PhotoView.swift` and `Theme.swift` are shared pieces, and
-  `VideoView.swift` plays videos.
+- `AlbumGrid.swift` shows the albums and lets you drag them into order.
+- `VideoView.swift` plays videos and `LivePhotoView.swift` plays Live Photos.
+- `Grids.swift`, `PhotoView.swift` and `Theme.swift` are shared pieces.

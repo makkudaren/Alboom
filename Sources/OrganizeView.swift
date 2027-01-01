@@ -265,14 +265,14 @@ struct OrganizeView: View {
             } label: {
                 VStack(spacing: 2) {
                     Image(systemName: "square.grid.3x3")
-                    Text("Grid").font(.caption2.weight(.medium))
+                    Text("See all").font(.caption2.weight(.medium))
                 }
                 .foregroundColor(Theme.accent)
                 .frame(width: 56, height: 50)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Show this batch as a grid")
+            .accessibilityLabel("See all in this batch")
         }
         .padding(.bottom, 10)
     }
@@ -316,13 +316,14 @@ struct OrganizeView: View {
                 Button {
                     sheet = .albums
                 } label: {
-                    Label("Grid", systemImage: "square.grid.2x2")
+                    Label("Reorder", systemImage: "arrow.up.arrow.down")
                         .font(.caption)
                         .foregroundColor(Theme.secondaryText)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Show albums as a grid")
+                .accessibilityLabel("Reorder albums")
+                .accessibilityHint("Shows all albums. You can also add to one there")
             }
             .padding(.horizontal, 16)
 
@@ -460,6 +461,7 @@ struct OrganizeView: View {
             AlbumPicker(
                 albums: model.albums,
                 checkedIDs: checkedIDs,
+                onMove: { model.setAlbumOrder($0) },
                 onPick: { album in
                     pending = .tap(album)
                     self.sheet = nil
@@ -506,6 +508,7 @@ struct OrganizeView: View {
 private struct AlbumPicker: View {
     let albums: [Album]
     let checkedIDs: Set<String>
+    let onMove: ([String]) -> Void
     let onPick: (Album) -> Void
     let onNew: () -> Void
     let onClose: () -> Void
@@ -513,10 +516,10 @@ private struct AlbumPicker: View {
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(
-                title: "Sort to album",
+                title: "Albums",
                 subtitle: checkedIDs.isEmpty
-                    ? "Tap an album to add the current item"
-                    : "Tap to add. Tap a checked album to take it out.",
+                    ? "Tap to add. Hold and drag to reorder."
+                    : "Tap to add or take out. Hold and drag to reorder.",
                 onClose: onClose)
             if albums.isEmpty {
                 MessageView(
@@ -527,7 +530,7 @@ private struct AlbumPicker: View {
                     action: onNew)
                     .frame(maxHeight: .infinity)
             } else {
-                AlbumGrid(albums: albums, checkedIDs: checkedIDs, onTap: onPick)
+                AlbumGrid(albums: albums, checkedIDs: checkedIDs, onTap: onPick, onMove: onMove)
                 Button(action: onNew) {
                     Label("New album", systemImage: "plus")
                         .frame(maxWidth: .infinity)

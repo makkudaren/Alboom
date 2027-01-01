@@ -142,6 +142,7 @@ function makeLibrary(kind) {
       type: isVideo ? 'video' : 'photo',
       duration: isVideo ? Math.round(4 + r() * 80) : 0,
       favorite: r() < .05,
+      live: !isVideo && i % 3 === 0,
       width: isTall ? 900 : 1200,
       height: isTall ? 1200 : 900,
     });

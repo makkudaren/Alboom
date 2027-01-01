@@ -9,10 +9,15 @@ struct MediaPage: View {
     /// Whether this page is the one on screen. Videos stop when it isn't.
     let isActive: Bool
     let fills: Bool
+    /// Gets whether a Live Photo is being held.
+    let onHold: (Bool) -> Void
 
     var body: some View {
         if asset.mediaType == .video {
             VideoPage(asset: asset, label: label, isActive: isActive, fills: fills)
+        } else if asset.isLivePhoto {
+            LivePhotoPage(
+                asset: asset, label: label, isActive: isActive, fills: fills, onHold: onHold)
         } else {
             PhotoView(asset: asset, fills: fills)
                 .accessibilityElement(children: .ignore)
@@ -76,19 +81,51 @@ private struct VideoPage: View {
 
     private var timeLabel: some View {
         Text(timeText)
-            .font(.caption.weight(.medium))
             .monospacedDigit()
-            .foregroundColor(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(.black.opacity(0.6)))
-            .padding(.bottom, 8)
+            .mediaBadge()
     }
 
     private var timeText: String {
         if playback.failed { return "Couldn't play this video" }
         if playback.player == nil { return asset.durationText }
         return "\(PHAsset.timeText(playback.elapsed)) / \(asset.durationText)"
+    }
+}
+
+extension View {
+    /// A small label at the bottom of a photo or video.
+    func mediaBadge() -> some View {
+        font(.caption.weight(.medium))
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(.black.opacity(0.6)))
+            .padding(.bottom, 8)
+    }
+}
+
+/// Lets videos and Live Photos be heard when the iPhone is set to silent, like in
+/// the Photos app. Music from another app pauses, and can go on afterwards.
+enum Sound {
+    /// Changing this can take a moment, so it's kept off the main thread.
+    private static let queue = DispatchQueue(label: "sound")
+
+    static func start() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.playback, mode: .moviePlayback)
+                try? session.setActive(true)
+                continuation.resume()
+            }
+        }
+    }
+
+    static func stop() {
+        queue.async {
+            try? AVAudioSession.sharedInstance()
+                .setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 }
 
@@ -132,6 +169,7 @@ private final class VideoPlayback: ObservableObject {
         pause()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
+        if player != nil { Sound.stop() }
         player = nil
         isLoading = false
         failed = false
@@ -145,6 +183,7 @@ private final class VideoPlayback: ObservableObject {
         isPlaying = false
         elapsed = 0
         player.seek(to: .zero)
+        Sound.stop()
     }
 
     private func load(_ asset: PHAsset) async {
@@ -159,6 +198,8 @@ private final class VideoPlayback: ObservableObject {
             failed = true
             return
         }
+        await Sound.start()
+        guard generation == self.generation else { return }
         let player = AVPlayer(playerItem: item)
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 4), queue: .main

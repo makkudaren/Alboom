@@ -60,15 +60,6 @@ struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
-/// Only shrinks a little while pressed. For covers and icons.
-struct PressButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundColor(.primary)
-            .gives(when: configuration.isPressed)
-    }
-}
-
 struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

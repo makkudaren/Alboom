@@ -50,6 +50,11 @@ final class SorterModel: ObservableObject {
     /// PHAsset values don't change after a fetch, so newer favorites are kept here.
     @Published private var favoriteChanges: [String: Bool] = [:]
 
+    /// The identifiers of the albums the user has put in order. Empty until then.
+    private var albumOrder = UserDefaults.standard.stringArray(
+        forKey: SorterModel.albumOrderKey) ?? []
+    private static let albumOrderKey = "albumOrder"
+
     /// Every photo and video as of the last load, newest first.
     private var items: [PHAsset] = []
     /// The albums each item is in, kept up to date as items are filed.
@@ -122,6 +127,7 @@ final class SorterModel: ObservableObject {
             memberships = snapshot.memberships
             favoriteChanges.removeAll()
             allAlbums = snapshot.albums
+            sortAlbums()
             groups = snapshot.groups
             rebuildQueue()
             loadCount += 1
@@ -238,6 +244,14 @@ final class SorterModel: ObservableObject {
             let id = try await PhotoStore.createAlbum(titled: title, photoID: nil)
             self.insertAlbum(id: id, title: title)
         }
+    }
+
+    /// Shows the albums in this order everywhere in the app. It's only kept in the
+    /// app, so the order in Photos stays as it is.
+    func setAlbumOrder(_ ids: [String]) {
+        albumOrder = ids
+        UserDefaults.standard.set(ids, forKey: Self.albumOrderKey)
+        sortAlbums()
     }
 
     /// Returns what's wrong, or nil if the album was renamed.
@@ -406,8 +420,16 @@ final class SorterModel: ObservableObject {
         sortAlbums()
     }
 
+    /// The user's own order first, then the other albums by name.
     private func sortAlbums() {
-        allAlbums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        let places = Dictionary(
+            albumOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        allAlbums.sort { one, other in
+            let place = places[one.id] ?? Int.max
+            let otherPlace = places[other.id] ?? Int.max
+            if place != otherPlace { return place < otherPlace }
+            return one.title.localizedStandardCompare(other.title) == .orderedAscending
+        }
     }
 
     private func updateAlbum(_ id: String, countBy amount: Int) {

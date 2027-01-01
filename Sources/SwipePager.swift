@@ -29,10 +29,15 @@ struct SwipePager<EndPage: View>: View {
     /// Returns whether the photo moved. If not, it slides back.
     var onSwipeUp: ((PHAsset) async -> Bool)?
     var onSwipeDown: (() async -> Void)?
+    /// Called with the distance while a photo is dragged down. Used instead of
+    /// `onSwipeDown` where the whole screen follows the finger.
+    var onPull: ((CGSize) -> Void)?
+    /// Gets whether the photo was pulled far enough to let go of it.
+    var onPullEnd: ((Bool) -> Void)?
     /// Shown after the last photo. Nil stops at the last photo instead.
     var endPage: (() -> EndPage)?
 
-    private enum Axis { case horizontal, vertical }
+    private enum Axis { case horizontal, vertical, pull }
 
     private struct Page: Identifiable {
         let id: String
@@ -49,10 +54,17 @@ struct SwipePager<EndPage: View>: View {
         var scale: CGFloat = 1
         var degrees: Double = 0
         var opacity: Double = 1
+        /// How much a card is darkened.
+        var shade: Double = 0
 
-        /// Under the top card. Grows into the top card's place as progress goes to 1.
+        /// Under the top card, and dark so the two aren't mixed up. Grows and lights
+        /// up as it takes the top card's place, when progress goes to 1.
         static func behind(_ progress: CGFloat, opacity: Double = 1) -> Placement {
-            Placement(y: (1 - progress) * 24, scale: 0.94 + 0.06 * progress, opacity: opacity)
+            Placement(
+                y: (1 - progress) * 24,
+                scale: 0.94 + 0.06 * progress,
+                opacity: opacity,
+                shade: Double(1 - progress) * 0.65)
         }
     }
 
@@ -64,6 +76,8 @@ struct SwipePager<EndPage: View>: View {
     /// The photo that `dragY` applies to.
     @State private var liftedID: String?
     @State private var isLeaving = false
+    /// True while a Live Photo is held to play it.
+    @State private var isHeld = false
 
     private static var slideDuration: TimeInterval { 0.28 }
     private static var triggerDistance: CGFloat { 120 }
@@ -91,7 +105,7 @@ struct SwipePager<EndPage: View>: View {
             ZStack {
                 ForEach(pages) { page in
                     let spot = placement(of: page, in: proxy.size)
-                    pageView(page, size: spot.size)
+                    pageView(page, at: spot)
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .scaleEffect(
                             page.id == filingID ? 0.12 : 1,
@@ -122,9 +136,9 @@ struct SwipePager<EndPage: View>: View {
     }
 
     @ViewBuilder
-    private func pageView(_ page: Page, size: CGSize) -> some View {
+    private func pageView(_ page: Page, at spot: Placement) -> some View {
         switch style {
-        case .cards: card(page, size: size)
+        case .cards: card(page, at: spot)
         case .slides: content(of: page)
         }
     }
@@ -135,10 +149,11 @@ struct SwipePager<EndPage: View>: View {
         return UnitPoint(x: min(1, max(0, (filingX - frame.minX) / frame.width)), y: 1)
     }
 
-    private func card(_ page: Page, size: CGSize) -> some View {
+    private func card(_ page: Page, at spot: Placement) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12)
         return content(of: page)
-            .frame(width: size.width, height: size.height)
+            .frame(width: spot.size.width, height: spot.size.height)
+            .overlay(Color.black.opacity(spot.shade).allowsHitTesting(false))
             .clipShape(shape)
             .background(shape.fill(Theme.surface).shadow(color: .black.opacity(0.4), radius: 6, y: 3))
             .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 1).allowsHitTesting(false))
@@ -153,7 +168,8 @@ struct SwipePager<EndPage: View>: View {
                 asset: asset,
                 label: "\(page.position + 1) of \(count)" + (names.map { ", in \($0)" } ?? ""),
                 isActive: isActive && page.position == position,
-                fills: style == .cards)
+                fills: style == .cards,
+                onHold: { isHeld = $0 })
                 .overlay(alignment: .topLeading) {
                     if let names { albumLabel(names) }
                 }
@@ -287,25 +303,36 @@ struct SwipePager<EndPage: View>: View {
     // MARK: - Dragging
 
     private func drag(in size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 10)
+        // Global, because the pager itself moves while a photo is pulled down.
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
             .updating($isDragging) { _, state, _ in state = true }
             .onChanged { value in
-                guard !isLeaving else { return }
+                guard !isLeaving, axis != nil || !isHeld else { return }
                 if axis == nil { axis = startingAxis(for: value.translation) }
-                if axis == .horizontal {
+                switch axis {
+                case .horizontal:
                     let isPastEdge = (position == 0 && value.translation.width > 0)
                         || (position >= lastPosition && value.translation.width < 0)
                     dragX = value.translation.width * (isPastEdge ? 0.3 : 1)
-                } else {
+                case .vertical:
                     dragY = value.translation.height
+                case .pull:
+                    onPull?(value.translation)
+                case nil:
+                    break
                 }
             }
             .onEnded { value in
                 guard !isLeaving else { return }
-                if axis == .horizontal {
+                switch axis {
+                case .horizontal:
                     endHorizontal(value.predictedEndTranslation.width, width: size.width)
-                } else if axis == .vertical {
+                case .vertical:
                     endVertical(value.predictedEndTranslation.height, height: size.height)
+                case .pull:
+                    onPullEnd?(value.predictedEndTranslation.height > Self.triggerDistance)
+                case nil:
+                    break
                 }
                 axis = nil
             }
@@ -313,6 +340,7 @@ struct SwipePager<EndPage: View>: View {
 
     private func startingAxis(for translation: CGSize) -> Axis {
         let isVertical = abs(translation.height) > abs(translation.width)
+        if isVertical, translation.height > 0, onPull != nil { return .pull }
         guard isVertical, canChange, position < count,
               onSwipeUp != nil || onSwipeDown != nil
         else { return .horizontal }
@@ -357,6 +385,7 @@ struct SwipePager<EndPage: View>: View {
     }
 
     private func settle() {
+        if axis == .pull { onPullEnd?(false) }
         axis = nil
         withAnimation(snapBack) {
             dragX = 0

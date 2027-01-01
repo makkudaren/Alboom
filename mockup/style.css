@@ -145,6 +145,9 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .entering { animation: fade .28s; }
 .face { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1px solid var(--hairline); border-radius: 12px; background: var(--surface); box-shadow: 0 3px 12px #0006; }
 .face > img, .face > video { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.face::after { content: ""; position: absolute; inset: 0; background: #000; opacity: var(--shade, 0); pointer-events: none; }
+.animated .face::after { transition: opacity .28s; }
+.new .face::after { transition: none; }
 .filing .face { transform: scale(.12); opacity: 0; }
 .bump > .icon, .bump > .cover { animation: bump .35s; }
 .bump .badge { animation: bump .35s; }
@@ -153,6 +156,11 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .play .icon { width: 28px; height: 28px; }
 .playing .play { display: none; }
 .playing .face > img { animation: sway 3s ease-in-out infinite alternate; }
+/* A Live Photo while it's held. */
+.live-on .face > img { animation: sway 1.2s ease-in-out infinite alternate; }
+.live-on .live { opacity: 0; }
+.live { display: flex; align-items: center; gap: 4px; transition: opacity .15s; }
+.live .icon { width: 14px; height: 14px; }
 @keyframes sway { to { transform: scale(1.06); } }
 .clock { position: absolute; bottom: 8px; padding: 4px 10px; border-radius: 12px; background: #0009; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .hint { z-index: 5; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); height: 32px; padding: 0 12px; display: flex; align-items: center; gap: 6px; border-radius: 16px; background: var(--accent); font-weight: 600; opacity: 0; pointer-events: none; }
@@ -207,6 +215,10 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .albums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 12px; padding: 16px; }
 .albums button { min-width: 0; display: flex; flex-direction: column; text-align: left; }
 .albums b { width: 100%; margin-top: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.albums button { user-select: none; -webkit-touch-callout: none; touch-action: pan-y; }
+.reordering .albums button { transition: transform .2s; scale: 1; }
+.albums .dragged, .albums .dropped { position: relative; z-index: 1; }
+.reordering .albums .dragged { opacity: .9; transition: none; cursor: grabbing; }
 .albums small { font-size: 12px; color: var(--muted); }
 .footer { flex: none; padding: 16px; }
 .footer p { margin-bottom: 12px; font-size: 12px; color: var(--muted); }
@@ -233,7 +245,9 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .viewer { display: flex; flex-direction: column; padding-top: 50px; }
 /* Only the photo, in its own shape and as large as it fits. */
 /* The background and bars fade while the photo grows out of the grid. */
-.viewer { background: var(--page); animation: backdrop .22s; }
+.viewer { background: rgb(20 20 20 / var(--page-shown, 1)); animation: backdrop .22s; }
+.viewer::before, .viewer .header, .viewer .film { opacity: var(--bars-shown, 1); }
+.settling, .settling::before, .settling .header, .settling .film { transition: background .28s, opacity .28s; }
 .viewer::before { content: ""; position: absolute; inset: 0 0 auto; height: 50px; background: var(--surface); }
 .viewer::before, .viewer .header, .viewer .film { animation: fade .22s; }
 .viewer .film { padding: 10px 0 24px; }

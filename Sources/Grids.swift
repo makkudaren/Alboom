@@ -87,46 +87,6 @@ struct PhotoGrid: View {
     }
 }
 
-/// Albums as covers with a name and count.
-struct AlbumGrid: View {
-    let albums: [Album]
-    /// Albums to show with a check.
-    var checkedIDs: Set<String> = []
-    let onTap: (Album) -> Void
-
-    private let columns = Array(
-        repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 3)
-
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 16) {
-                ForEach(albums) { album in
-                    Button {
-                        onTap(album)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            AlbumCover(album: album, isChecked: checkedIDs.contains(album.id))
-                            Text(album.title)
-                                .font(.footnote.weight(.medium))
-                            Text(album.count.formatted())
-                                .font(.caption)
-                                .foregroundColor(Theme.secondaryText)
-                        }
-                        .lineLimit(1)
-                    }
-                    .buttonStyle(PressButtonStyle())
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel("\(album.title), \(album.count) items")
-                    .accessibilityValue(checkedIDs.contains(album.id) ? "Contains this item" : "")
-                    .accessibilityAction { onTap(album) }
-                }
-            }
-            .padding(16)
-        }
-    }
-}
-
 struct AlbumCover: View {
     let album: Album
     let isChecked: Bool
@@ -147,7 +107,8 @@ struct AlbumCover: View {
 
 /// Full-screen browsing, with only the photo and previews of the ones around it.
 /// The photo grows out of its place in the grid and shrinks back into it, so show
-/// and hide this without the system's animation. Doesn't change anything.
+/// and hide this without the system's animation. Pulling the photo down closes it.
+/// Doesn't change anything.
 struct PhotoViewer: View {
     private struct Zoom {
         var scale: CGFloat = 1
@@ -172,11 +133,17 @@ struct PhotoViewer: View {
     @State private var isClosing = false
     @State private var closingFrame: CGRect?
     @State private var isShowingInfo = false
+    /// How far the photo is dragged from its place.
+    @State private var pull = CGSize.zero
+
+    /// Goes to 1 as the photo is pulled down.
+    private var pullProgress: CGFloat { min(1, max(0, pull.height) / 300) }
+    private var barOpacity: Double { isOpen ? Double(1 - min(1, pullProgress * 3)) : 0 }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-                .opacity(isOpen ? 1 : 0)
+                .opacity(barOpacity)
             GeometryReader { proxy in
                 let zoom = currentZoom(in: proxy.frame(in: .global))
                 pager
@@ -190,11 +157,13 @@ struct PhotoViewer: View {
             .zIndex(1)
             Filmstrip(count: count, position: position, photo: photo) { position = $0 }
                 .padding(.vertical, 10)
-                .opacity(isOpen ? 1 : 0)
+                .opacity(barOpacity)
         }
-        .background(Theme.page.opacity(isOpen ? 1 : 0).ignoresSafeArea())
+        .background(
+            Theme.page.opacity(isOpen ? Double(1 - 0.8 * pullProgress) : 0).ignoresSafeArea())
         .allowsHitTesting(isOpen)
         .modifier(ClearBackground())
+        .accessibilityAction(.escape) { close() }
         .onAppear {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isOpen = true }
         }
@@ -232,14 +201,32 @@ struct PhotoViewer: View {
             photo: photo,
             style: .slides,
             isActive: isOpen && !isShowingInfo,
-            onMove: { position = $0 })
+            onMove: { position = $0 },
+            onPull: { distance in
+                // Brings its place in the grid into view before the grid shows.
+                if pull == .zero { _ = closesInto(position) }
+                pull = distance
+            },
+            onPullEnd: { isFarEnough in
+                if isFarEnough {
+                    close()
+                } else {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { pull = .zero }
+                }
+            })
     }
 
     private func currentZoom(in area: CGRect) -> Zoom {
-        if isOpen { return Zoom(visible: area.size) }
+        if isOpen {
+            return Zoom(scale: 1 - 0.3 * pullProgress, offset: pull, visible: area.size)
+        }
         let gridFrame = isClosing ? closingFrame : openedFrom
         guard !reduceMotion, let gridFrame else {
-            return Zoom(scale: reduceMotion ? 1 : 0.92, visible: area.size, opacity: 0)
+            return Zoom(
+                scale: (reduceMotion ? 1 : 0.92) - 0.3 * pullProgress,
+                offset: pull,
+                visible: area.size,
+                opacity: 0)
         }
         let size = photo(position).fittedSize(in: area.size)
         let side = max(1, min(size.width, size.height))

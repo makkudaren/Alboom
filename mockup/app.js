@@ -25,6 +25,8 @@ const icons = {
   photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l6-6 4 4 2-2 4 4"/>',
   calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
   updown: '<path d="M8 9l4-4 4 4M8 15l4 4 4-4"/>',
+  live: '<circle cx="12" cy="12" r="2.5" fill="currentColor"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="9.5" stroke-dasharray=".1 3.7"/>',
+  swap: '<path d="M8 20V4M4 8l4-4 4 4M16 4v16M12 16l4 4 4-4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
   play: '<path d="M8 5l11 7-11 7z" fill="currentColor"/>',
   video: '<path d="M3 6h12v12H3zM15 10l6-3v10l-6-3z" fill="currentColor"/>',
@@ -48,6 +50,7 @@ function start(library, phase = 'ready') {
     byID: new Map(library.items.map((item) => [item.id, item])),
     albums: library.albums,
     albumCount: new Map(),
+    albumOrder: [],
     groupID: 'everything',
     queue: [],
     position: 0,
@@ -142,7 +145,11 @@ function addAlbum(title) {
   sortAlbums();
   return album;
 }
-const sortAlbums = () => state.albums.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
+/// The user's own order first, then the other albums by name.
+function sortAlbums() {
+  const place = (album) => { const at = state.albumOrder.indexOf(album.id); return at < 0 ? state.albumOrder.length : at; };
+  state.albums.sort((a, b) => place(a) - place(b) || a.title.localeCompare(b.title, undefined, { numeric: true }));
+}
 const albumTitled = (title) => state.albums.find((a) => a.title.toLowerCase() === title.toLowerCase());
 
 /// Changes one album and keeps the counts right. Progress only moves when an
@@ -248,6 +255,89 @@ const albumGrid = (act, item) => `<div class="scroll" data-scroll="albums-${act}
     ${memberCover(album, item)}<b>${esc(album.title)}</b><small>${num(album.items.length)}</small></button>`).join('')}</div></div>`;
 
 const memberCover = (album, item) => `<span class="cover">${cover(album)}${isIn(item, album.title) ? `<span class="tick">${icon('check')}</span>` : ''}</span>`;
+
+/// Lets an album be held and dragged to another place, like in AlbumGrid.swift.
+function mountAlbums(element) {
+  const tiles = [...element.querySelectorAll('.albums button')];
+  let drag = null;
+  let timer;
+  const slide = (tile, [x, y], scale = '') => { tile.style.transform = `translate(${x}px, ${y}px) ${scale}`; };
+
+  const begin = (tile, pointer) => {
+    const slots = tiles.map((el) => [el.offsetLeft, el.offsetTop]);
+    const from = tiles.indexOf(tile);
+    drag = { tile, slots, from, to: from, pointer, start: [...pointer], top: element.scrollTop };
+    element.classList.add('reordering');
+    tile.classList.add('dragged');
+    follow();
+    drag.frame = requestAnimationFrame(scrollAtEdge);
+  };
+  const follow = () => {
+    const { tile, slots, from, pointer, start, top } = drag;
+    const by = [pointer[0] - start[0], pointer[1] - start[1] + element.scrollTop - top];
+    slide(tile, by, 'scale(1.08)');
+    const [x, y] = [slots[from][0] + by[0], slots[from][1] + by[1]];
+    const distance = ([slotX, slotY]) => Math.hypot(slotX - x, slotY - y);
+    drag.to = slots.reduce((best, slot, i) => (distance(slot) < distance(slots[best]) ? i : best), 0);
+    // The others close the gap it left and make room where it is now.
+    tiles.forEach((other, i) => {
+      if (other === tile) return;
+      const slot = i > from && i <= drag.to ? i - 1 : i < from && i >= drag.to ? i + 1 : i;
+      slide(other, [slots[slot][0] - slots[i][0], slots[slot][1] - slots[i][1]]);
+    });
+  };
+  /// Scrolls while an album is held near the top or bottom, faster near the edge.
+  const scrollAtEdge = () => {
+    if (!drag) return;
+    const box = element.getBoundingClientRect();
+    const [above, below] = [drag.pointer[1] - box.top, box.bottom - drag.pointer[1]];
+    const speed = above < 72 ? above / 72 - 1 : below < 72 ? 1 - below / 72 : 0;
+    const before = element.scrollTop;
+    element.scrollTop += Math.max(-1, Math.min(1, speed)) * 10;
+    if (element.scrollTop !== before) follow();
+    drag.frame = requestAnimationFrame(scrollAtEdge);
+  };
+  const end = async (isDropped) => {
+    clearTimeout(timer);
+    if (!drag) return;
+    const { tile, slots, from, to, frame } = drag;
+    drag = null;
+    cancelAnimationFrame(frame);
+    // Letting go isn't a tap on the album.
+    swallowClick = true;
+    setTimeout(() => { swallowClick = false; });
+    state.busy = true;
+    tile.classList.replace('dragged', 'dropped');
+    const target = isDropped ? to : from;
+    slide(tile, [slots[target][0] - slots[from][0], slots[target][1] - slots[from][1]]);
+    if (!isDropped) tiles.forEach((other) => { if (other !== tile) slide(other, [0, 0]); });
+    await wait(200);
+    state.busy = false;
+    const ids = tiles.map((el) => el.dataset.id);
+    ids.splice(target, 0, ...ids.splice(from, 1));
+    if (target !== from) { state.albumOrder = ids; sortAlbums(); }
+    render();
+  };
+
+  element.onpointerdown = (event) => {
+    const tile = event.target.closest('.albums button');
+    if (!tile || event.button || state.busy) return;
+    const pointer = [event.clientX, event.clientY];
+    element.held = pointer;
+    clearTimeout(timer);
+    timer = setTimeout(() => { element.setPointerCapture(event.pointerId); begin(tile, element.held); }, 300);
+  };
+  element.onpointermove = (event) => {
+    if (drag) { drag.pointer = [event.clientX, event.clientY]; follow(); return; }
+    // Moving first is scrolling, not holding.
+    if (element.held && Math.hypot(event.clientX - element.held[0], event.clientY - element.held[1]) > 10) clearTimeout(timer);
+  };
+  element.onpointerup = () => end(true);
+  element.onpointercancel = () => end(false);
+  element.addEventListener('touchmove', (event) => { if (drag) event.preventDefault(); }, { passive: false });
+  element.oncontextmenu = (event) => event.preventDefault();
+}
+let swallowClick = false;
 
 /// The Photos tab and albums are separated by day. Other grids aren't.
 const isTimeline = (name) => name === 'library' || name === 'album';
@@ -527,14 +617,14 @@ function organizeScreen() {
         <button class="square" data-act="info" aria-label="Show details">${icon('info')}</button><span class="place">${place}</span>` : ''}
       ${group.total ? `<button class="switch" role="switch" aria-checked="${state.includeSorted}" data-act="includeSorted">Include sorted<i></i></button>` : ''}
     </div>
-    ${group.total ? film(state.queue, state.position, 'jump', `<button class="film-grid" data-act="sheet" data-id="batch" aria-label="Show this batch as a grid">${icon('grid')}Grid</button>`) : ''}
+    ${group.total ? film(state.queue, state.position, 'jump', `<button class="film-grid" data-act="sheet" data-id="batch" aria-label="See all in this batch">${icon('grid')}See all</button>`) : ''}
     ${state.queue.length ? '<div class="pager" data-pager="queue" data-key="pager"></div>'
       : `<div class="center">${message('check', 'Nothing left to sort here', 'Everything in this batch is in an album.', 'Choose something else', 'groups',
         group.total ? '<button class="link" data-act="includeSorted">Show sorted ones</button>' : '')}</div>`}
     <div class="strip">
       <div class="split"><h3>Sort to album</h3>
         <button class="small" data-act="undo" ${canUndo() ? '' : 'disabled'}>${icon('undo')}Undo</button>
-        <button class="small muted" data-act="sheet" data-id="albums" aria-label="Show albums as a grid">${icon('grid')}Grid</button></div>
+        <button class="small muted" data-act="sheet" data-id="albums" aria-label="Reorder albums">${icon('swap')}Reorder</button></div>
       <div class="strip-row ${item ? '' : 'off'}" ${item ? '' : 'inert'}>
         <div class="strip-scroll" data-scroll="strip">
           ${sortingAlbums().map((a) => `<button class="strip-item ${state.bumped === a.title ? 'bump' : ''}" data-act="file" data-title="${esc(a.title)}" aria-label="${esc(a.title)}${isIn(item, a.title) ? ', contains this item' : ''}">${memberCover(a, item)}<span class="name">${esc(a.title)}</span><small>${num(a.items.length)}</small></button>`).join('')}
@@ -586,7 +676,7 @@ function albumsScreen() {
       ${album.items.length ? gridSlot('album') : '<p class="center quiet">This album is empty. Add to it from the Organize tab.</p>'}</div>`;
   }
   const count = sortingAlbums().length;
-  return header('Albums', count === 1 ? '1 album' : `${num(count)} albums`) + (count
+  return header('Albums', count === 1 ? '1 album' : count ? `${num(count)} albums \u00b7 Hold and drag to reorder` : '0 albums') + (count
     ? albumGrid('album') + '<div class="footer"><button class="secondary wide" data-act="newAlbum" data-id="empty">' + icon('plus') + 'New album</button></div>'
     : `<div class="center">${message('folder', 'No albums yet', 'Albums you create here also show up in the Photos app.', 'New album', 'newAlbum')}</div>`);
 }
@@ -603,7 +693,7 @@ function sheetContent({ kind }) {
       + (gridItems('batch').length ? gridSlot('batch') : `<p class="center quiet">${empty}</p>`);
   }
   if (kind === 'albums') {
-    return header('Sort to album', isSorted(current()) ? 'Tap to add. Tap a checked album to take it out.' : 'Tap an album to add the current item', 'close') + (sortingAlbums().length
+    return header('Albums', sortingAlbums().some((album) => isIn(current(), album.title)) ? 'Tap to add or take out. Hold and drag to reorder.' : 'Tap to add. Hold and drag to reorder.', 'close') + (sortingAlbums().length
       ? albumGrid('pick', current()) + `<div class="footer"><button class="secondary wide" data-act="newAlbum" data-id="file">${icon('plus')}New album</button></div>`
       : `<div class="center">${message('folder', 'No albums yet', 'Create one to file the current item.', 'New album', 'newAlbum')}</div>`);
   }
@@ -707,6 +797,12 @@ function zoom(layer, item, from, isLeaving) {
     };
   }
   area.style.overflow = 'visible';
+  // A photo that was pulled down leaves from where the finger let go.
+  const pulled = isLeaving && face.style.transform;
+  if (pulled) {
+    full.transform = pulled;
+    if (!from) small.transform = `${pulled} scale(.92)`;
+  }
   const run = face.animate(isLeaving ? [full, small] : [small, full], {
     duration: isLeaving ? 220 : 280, easing: 'cubic-bezier(.2, .7, .2, 1)', fill: isLeaving ? 'forwards' : 'none',
   });
@@ -748,6 +844,7 @@ function render() {
     if (saved) [el.scrollTop, el.scrollLeft] = saved;
     el.redraw?.();
   });
+  all('[data-scroll^="albums-"]').forEach(mountAlbums);
   all('[data-pager]').forEach(mountPager);
   all('.film-scroll').forEach(centerFilm);
   if (state.zoomFrom) zoom($('#layers .viewer'), state.viewer.list[state.viewer.position], state.zoomFrom, false);
@@ -807,6 +904,7 @@ function mountPager(element) {
     page.dataset.offset = i - position;
     page.classList.toggle('entering', isNew && wasShown && i <= position);
     page.classList.toggle('new', isNew);
+    if (!isQueue) $('.face', page).style.transform = '';
     if (!item) { $('.face', page).innerHTML = endMessage(); continue; }
 
     $('.face > img', page)?.setAttribute('alt', `${item.type === 'video' ? 'Video' : 'Photo'} ${i + 1} of ${list.length}`);
@@ -825,16 +923,19 @@ function mountPager(element) {
   element.onpointerdown = (event) => {
     if (state.busy || event.button || event.target.closest('button')) return;
     drag = { x: event.clientX, y: event.clientY, axis: null, trail: [[event.timeStamp, event.clientX, event.clientY]] };
+    if (pager.item?.live) drag.timer = setTimeout(() => { if (drag && !drag.axis) { drag.isHeld = true; playLive(true); } }, 250);
     element.setPointerCapture(event.pointerId);
   };
   element.onpointermove = (event) => {
-    if (!drag) return;
+    if (!drag || drag.isHeld) return;
     const [dx, dy] = [event.clientX - drag.x, event.clientY - drag.y];
     drag.trail = [...drag.trail.slice(-5), [event.timeStamp, event.clientX, event.clientY]];
     if (!drag.axis) {
       if (Math.hypot(dx, dy) < 10) return;
-      drag.axis = Math.abs(dy) > Math.abs(dx) && isQueue && pager.item ? 'y' : 'x';
+      clearTimeout(drag.timer);
+      drag.axis = Math.abs(dy) <= Math.abs(dx) ? 'x' : isQueue && pager.item ? 'y' : !isQueue && dy > 0 ? 'pull' : 'x';
     }
+    if (drag.axis === 'pull') { pull(dx, dy); return; }
     if (drag.axis === 'x') {
       const isPastEdge = (position === 0 && dx > 0) || (position === last && dx < 0);
       pager.x = dx * (isPastEdge ? .3 : 1);
@@ -843,17 +944,21 @@ function mountPager(element) {
     }
     place(false);
   };
-  element.onpointercancel = () => { drag = null; pager.x = pager.y = 0; place(true); };
+  element.onpointercancel = () => { clearTimeout(drag?.timer); if (drag?.isHeld) playLive(false); if (drag?.axis === 'pull') pull(0, 0, true); drag = null; pager.x = pager.y = 0; place(true); };
   element.onpointerup = (event) => {
     if (!drag) return;
-    const { x, y, axis, trail } = drag;
+    const { x, y, axis, trail, isHeld } = drag;
+    clearTimeout(drag.timer);
     drag = null;
+    if (isHeld) { playLive(false); return; }
     if (!axis) { toggleVideo(); return; }
     // Counts a short flick as a full swipe, like iOS does.
     const elapsed = Math.max(1, event.timeStamp - trail[0][0]);
     const throwX = event.clientX - x + ((event.clientX - trail[0][1]) / elapsed) * 150;
     const throwY = event.clientY - y + ((event.clientY - trail[0][2]) / elapsed) * 150;
-    if (axis === 'x') {
+    if (axis === 'pull') {
+      if (throwY > 120) { actions.closeViewer(); render(); } else pull(0, 0, true);
+    } else if (axis === 'x') {
       const width = element.clientWidth;
       move(throwX < -width * .4 ? 1 : throwX > width * .4 ? -1 : 0);
     } else if (throwY < -120) {
@@ -867,6 +972,47 @@ function mountPager(element) {
   };
 }
 
+/// Moves the open photo with the finger and lets the grid show behind it.
+function pull(x, y, animated = false) {
+  const layer = $('#layers .viewer');
+  const progress = Math.min(1, Math.max(0, y) / 300);
+  // Brings its place in the grid into view before the grid shows.
+  if (!layer.style.length) [...all(`[data-grid="${state.viewer.grid}"]`)][0]?.reveal(state.viewer.position);
+  pager.element.classList.toggle('animated', animated && !reduceMotion);
+  layer.classList.toggle('settling', animated);
+  layer.style.setProperty('--page-shown', 1 - .8 * progress);
+  layer.style.setProperty('--bars-shown', 1 - Math.min(1, progress * 3));
+  pager.element.style.overflow = y > 0 ? 'visible' : '';
+  $('.page[data-offset="0"] .face', pager.element).style.transform = x || y ? `translate(${x}px, ${y}px) scale(${1 - .3 * progress})` : '';
+}
+
+/// Live Photos play while they're held (LivePhotoView.swift). Here the picture
+/// only moves a little.
+function playLive(isOn) {
+  $('.page[data-offset="0"]', pager.element)?.classList.toggle('live-on', isOn);
+  clearInterval(liveTimer);
+  if (!isOn) return;
+  let beat = 0;
+  playNote(beat);
+  liveTimer = setInterval(() => playNote(++beat), 250);
+}
+let liveTimer;
+
+/// Sample videos and Live Photos have no sound of their own, so a soft tune stands
+/// in for it.
+let audio;
+function playNote(beat) {
+  audio ??= new AudioContext();
+  const [tone, volume] = [audio.createOscillator(), audio.createGain()];
+  tone.type = 'triangle';
+  tone.frequency.value = [262, 330, 392, 523, 440, 392, 330, 294][beat % 8];
+  volume.gain.setValueAtTime(.12, audio.currentTime);
+  volume.gain.exponentialRampToValueAtTime(.001, audio.currentTime + .3);
+  tone.connect(volume).connect(audio.destination);
+  tone.start();
+  tone.stop(audio.currentTime + .3);
+}
+
 function makePage(item) {
   const page = document.createElement('div');
   page.className = `page ${item.type}`;
@@ -875,7 +1021,8 @@ function makePage(item) {
     ? `<video src="${item.url}#t=0.1" preload="metadata" playsinline></video>`
     : `<img src="${picture(item)}" draggable="false">`;
   const controls = item.type === 'video'
-    ? `<span class="play">${icon('play')}</span><span class="clock">${item.duration ? time(item.duration) : 'Video'}</span>` : '';
+    ? `<span class="play">${icon('play')}</span><span class="clock">${item.duration ? time(item.duration) : 'Video'}</span>`
+    : item.live ? `<span class="clock live">${icon('live')}Live</span>` : '';
   page.innerHTML = `<div class="face">${media}${controls}</div>`;
   // The size of the user's own files is only known once they've loaded.
   const measure = (width, height) => {
@@ -946,6 +1093,9 @@ function place(animated) {
       Object.assign($('.face', page).style, { width: `${w}px`, height: `${h}px` });
     }
     page.style.opacity = '';
+    // Cards underneath are darker, so they aren't mixed up with the top one.
+    const shade = { 0: back, 1: back ? 1 : 1 - forward, 2: 1 }[offset] ?? 0;
+    $('.face', page).style.setProperty('--shade', isQueue ? shade * .65 : 0);
     if (!isQueue) {
       page.style.transform = `translateX(calc(${offset * 100}% + ${offset * 16 + x}px))`;
     } else if (offset === 2) {
@@ -1018,6 +1168,7 @@ async function fileCurrent(title) {
 
 let playing;
 function stopVideo() {
+  clearInterval(liveTimer);
   clearInterval(playing?.timer);
   if (!playing) return;
   const { page, video, length } = playing;
@@ -1040,6 +1191,7 @@ function toggleVideo() {
   const session = playing;
   session.timer = setInterval(() => {
     // Sample videos are only a moving picture with a running clock.
+    if (!session.video) playNote(session.elapsed * 4);
     session.elapsed = session.video ? session.video.currentTime : session.elapsed + .25;
     const length = session.video ? session.video.duration || 0 : pager.item?.duration ?? state.viewer.list[state.viewer.position].duration;
     if (session.video ? session.video.ended : session.elapsed >= length) {
@@ -1138,7 +1290,7 @@ const resetScroll = (name) => $(`[data-scroll="${name}"]`)?.removeAttribute('dat
 
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-act]');
-  if (!button || button.disabled || state.busy) return;
+  if (!button || button.disabled || state.busy || swallowClick) return;
   if (actions[button.dataset.act](button.dataset.id, button.dataset, button) !== false) render();
 });
 

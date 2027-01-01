@@ -74,7 +74,6 @@ enum PhotoStore {
                 cover: assets.lastObject,
                 isEditable: collection.canPerform(.addContent)))
         }
-        albums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
 
         var items: [PHAsset] = []
         var groups = PhotoGroups(now: Date())

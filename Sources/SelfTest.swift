@@ -59,6 +59,7 @@ enum SelfTest {
         }
 
         try await sortAgain(model, total: total)
+        try await reorderAlbums(model)
 
         if let firstVideo {
             let item = await PhotoStore.playerItem(for: model.queue[firstVideo])
@@ -140,6 +141,18 @@ enum SelfTest {
         await model.undo()
         try check(model.queue.count == total, "undo didn't bring both items back")
         try check(contents(of: title, in: model).isEmpty, "undo left items in the album")
+    }
+
+    private static func reorderAlbums(_ model: SorterModel) async throws {
+        let byName = model.albums.map(\.id)
+        try check(byName.count >= 2, "not enough albums to reorder")
+        let reversed = Array(byName.reversed())
+        model.setAlbumOrder(reversed)
+        try check(model.albums.map(\.id) == reversed, "the albums didn't change places")
+        await model.reload()
+        try check(model.albums.map(\.id) == reversed, "the album order was lost after loading")
+        model.setAlbumOrder([])
+        try check(model.albums.map(\.id) == byName, "the albums didn't go back to name order")
     }
 
     /// Renames an album and changes the name back.

@@ -131,11 +131,17 @@ struct AlbumsView: View {
         }
     }
 
+    private var subtitle: String {
+        let count = model.albums.count
+        guard count > 1 else { return count == 1 ? "1 album" : "0 albums" }
+        return "\(count.formatted()) albums \u{00B7} Hold and drag to reorder"
+    }
+
     private var albumList: some View {
         VStack(spacing: 0) {
             ScreenHeader(
                 title: "Albums",
-                subtitle: model.albums.count == 1 ? "1 album" : "\(model.albums.count.formatted()) albums")
+                subtitle: subtitle)
             if model.albums.isEmpty {
                 MessageView(
                     icon: "folder",
@@ -147,7 +153,10 @@ struct AlbumsView: View {
                 }
                 .frame(maxHeight: .infinity)
             } else {
-                AlbumGrid(albums: model.albums) { path = [$0.id] }
+                AlbumGrid(
+                    albums: model.albums,
+                    onTap: { path = [$0.id] },
+                    onMove: { model.setAlbumOrder($0) })
                 Button {
                     nameNewAlbum()
                 } label: {
