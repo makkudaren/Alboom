@@ -58,6 +58,12 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .titled .home { justify-self: start; color: var(--accent); }
 .tools { justify-self: end; display: flex; gap: 4px; }
 .header .square { flex: none; margin-right: -10px; }
+.more { position: relative; }
+.more summary { list-style: none; cursor: pointer; color: var(--accent); }
+.more summary::-webkit-details-marker { display: none; }
+.header .more > div { position: absolute; z-index: 4; top: 44px; right: 0; width: 250px; overflow: hidden; border: 1px solid var(--hairline); border-radius: 10px; background: var(--pressed); text-align: left; }
+.header .more p { padding: 10px 14px; white-space: normal; }
+.more button { display: block; width: 100%; min-height: 44px; padding: 0 14px; border-top: 1px solid var(--hairline); text-align: left; }
 .viewer .header .square { margin-right: 0; }
 .square.accent { color: var(--accent); }
 .header p { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -127,10 +133,41 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .switch[aria-checked="true"] { color: var(--text); }
 .switch[aria-checked="true"] i { background: var(--accent); }
 .switch[aria-checked="true"] i::after { transform: translateX(14px); }
+.deleted-line { position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--danger); pointer-events: none; }
+.deleted-line i { display: flex; align-items: center; justify-content: center; width: 28px; height: 22px; border-radius: 0 0 6px; background: var(--danger); color: #fff; }
+.deleted-line .icon { width: 13px; height: 13px; stroke-width: 2.2; }
+/* What previews show about their item (PhotoMark.swift). */
+.mark-deleted { position: absolute; inset: 0; border-radius: inherit; background: #000000e6; pointer-events: none; }
+.mark-album { position: absolute; right: 5px; top: 5px; display: flex; color: #fff; filter: drop-shadow(0 0 1px #0006); pointer-events: none; }
+.mark-album.black { color: #000; filter: drop-shadow(0 0 1px #fff6); }
+.mark-album .icon { width: 10px; height: 10px; fill: currentColor; }
+.film-scroll .mark-album { right: 3px; top: 3px; }
+.film-scroll .mark-album .icon { width: 8px; height: 8px; }
+.icon.solid { fill: currentColor; }
+/* The buttons on an open photo (PhotoActions.swift). */
+.header .actions { flex: none; display: flex; margin-right: -10px; }
+.actions > button, .actions summary { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; }
+.actions .more summary, .actions .more button { color: inherit; }
+.actions .icon { width: 21px; height: 21px; }
+.header .actions .more > div { max-height: 560px; overflow-y: auto; border-color: var(--border); border-radius: 12px; box-shadow: 0 4px 24px #0006; }
+.actions .in { display: flex; align-items: center; gap: 12px; padding-left: 12px; }
+.actions .in + .in { border-top: 1px solid var(--hairline); }
+.actions .in > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.actions .in > .icon { width: 20px; height: 20px; color: var(--muted); }
+.actions .in button { flex: none; width: 44px; height: 48px; padding: 0; display: flex; align-items: center; justify-content: center; border: 0; color: var(--muted); }
+.actions .in button .icon { width: 16px; height: 16px; stroke-width: 2.4; }
+.actions .more .add { min-height: 48px; padding: 0 12px; display: flex; align-items: center; gap: 12px; border-color: var(--border); color: var(--accent); }
+.actions .is-deleted { color: var(--danger); }
+.back { flex: none; width: 44px; height: 44px; margin-left: -14px; display: flex; align-items: center; justify-content: center; color: var(--accent); }
+.back .icon { width: 21px; height: 21px; stroke-width: 2.5; }
+.viewer .header:has(.more[open]) { position: relative; z-index: 3; }
+.check { display: flex !important; align-items: center; justify-content: space-between; }
+.more > div > :first-child { border-top: 0; }
+.more p:not(:first-child) { border-top: 1px solid var(--hairline); }
 .in-album { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); height: 28px; padding: 0 10px 0 8px; display: flex; align-items: center; gap: 6px; border-radius: 14px; background: #000b; font-size: 12px; font-weight: 500; }
 .in-album span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .in-album .icon { width: 14px; height: 14px; stroke-width: 3; color: var(--accent); }
-.cover { position: relative; display: block; }
+.cover { position: relative; display: block; border-radius: 8px; }
 .cover .tick { right: 4px; bottom: 4px; }
 .member .thumb, .cover:has(.tick) .thumb { box-shadow: 0 0 0 2px var(--accent); }
 .message .link { display: flex; width: 100%; margin-top: 4px; }
@@ -148,6 +185,8 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .face::after { content: ""; position: absolute; inset: 0; background: #000; opacity: var(--shade, 0); pointer-events: none; }
 .animated .face::after { transition: opacity .28s; }
 .new .face::after { transition: none; }
+.face.zooming { transition: scale .3s cubic-bezier(.2, .7, .2, 1), translate .3s cubic-bezier(.2, .7, .2, 1); }
+.zoomed .play, .zoomed .clock, .zoomed .in-album, .zoomed .deleted-line { opacity: 0; }
 .filing .face { transform: scale(.12); opacity: 0; }
 .bump > .icon, .bump > .cover { animation: bump .35s; }
 .bump .badge { animation: bump .35s; }
@@ -230,9 +269,7 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .day:not(.first)::before { content: ""; position: absolute; top: 10px; left: 12px; right: 12px; border-top: 1px solid var(--hairline); }
 
 /* In the batch grid, filed items are dimmed and labelled. */
-.filed .thumb img, .filed .thumb video { opacity: .35; }
-.tick.top { top: 6px; right: 6px; bottom: auto; }
-.tick.red { background: var(--danger); }
+.filed:not(.deleted) .thumb img, .filed:not(.deleted) .thumb video { opacity: .65; }
 .filed .length { bottom: auto; top: 4px; }
 .album-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; font-weight: 600; text-align: left; }
 
@@ -252,6 +289,11 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .viewer::before, .viewer .header, .viewer .film { animation: fade .22s; }
 .viewer .film { padding: 10px 0 24px; }
 .viewer .pager { z-index: 1; }
+/* Only the photo, after a tap or while it's zoomed. */
+.viewer::before, .viewer .header, .viewer .film { transition: opacity .2s; }
+.viewer.bare::before, .viewer.bare .header, .viewer.bare .film { opacity: 0; pointer-events: none; }
+.viewer .pager.zoomed { overflow: visible; }
+.viewer:not(.bare) .pager.zoomed { z-index: 0; }
 .viewer .page { padding: 0; }
 .viewer .face { border: 0; border-radius: 0; background: none; box-shadow: none; }
 .viewer .face > img, .viewer .face > video { object-fit: contain; }

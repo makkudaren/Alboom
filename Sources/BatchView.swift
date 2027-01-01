@@ -48,7 +48,7 @@ struct BatchView: View {
                     photo: { [items] in items[$0] },
                     highlighted: model.current.flatMap { items.firstIndex(of: $0) },
                     albumNames: { model.albumNames(of: $0) },
-                    isInDeleteAlbum: { model.isMember($0, of: model.deleteAlbum) },
+                    mark: model.marker(),
                     onTap: open)
                     // A new grid per filter, so it scrolls to the current item again.
                     .id(shownFilter)
@@ -60,10 +60,10 @@ struct BatchView: View {
         .onChange(of: model.loadCount) { _ in updateItems() }
         .fullScreenCover(item: $opened) { opened in
             PhotoViewer(
+                model: model,
                 count: items.count,
                 photo: { [items] in items[$0] },
                 position: opened.id,
-                albumNames: { model.albumNames(of: $0) },
                 onClose: { withoutAnimation { self.opened = nil } })
         }
     }

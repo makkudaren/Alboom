@@ -45,6 +45,10 @@ struct OrganizeView: View {
                 .presentationDetents(sheet == .info ? [.medium, .large] : [.large])
                 .presentationDragIndicator(.visible)
         }
+        .onChange(of: model.current?.localIdentifier) { _ in
+            // The item was deleted or filed in Photos, so these aren't its details.
+            if sheet == .info { sheet = nil }
+        }
         .alert("New album", isPresented: $isNamingAlbum) {
             TextField("Album name", text: $newAlbumTitle)
             Button("Cancel", role: .cancel) {}
@@ -60,21 +64,7 @@ struct OrganizeView: View {
     @ViewBuilder
     private var notice: some View {
         if let notice = model.notice {
-            Text(notice.text)
-                .font(.footnote.weight(.medium))
-                .foregroundColor(.white)
-                .padding(.horizontal, 14)
-                .frame(height: 40)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.black))
-                .padding(.bottom, 12)
-                .allowsHitTesting(false)
-                .task(id: notice.id) {
-                    UIAccessibility.post(notification: .announcement, argument: notice.text)
-                    try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    // A newer notice cancels this task and gets its own time.
-                    if !Task.isCancelled { model.notice = nil }
-                }
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            NoticeView(notice: notice) { model.notice = nil }
         }
     }
 
@@ -127,7 +117,7 @@ struct OrganizeView: View {
                         .bumps(when: model.deleteCount)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Delete album, \(model.deleteCount) items")
+                .accessibilityLabel("\(Album.deleteTitle) album, \(model.deleteCount) items")
             }
         }
         .buttonStyle(.plain)
@@ -229,6 +219,7 @@ struct OrganizeView: View {
                 position: model.position,
                 photo: { [queue = model.queue] in queue[$0] },
                 albumNames: { model.albumNames(of: $0) },
+                isDeleted: { model.isDeleted($0) },
                 filingID: filingID,
                 filingX: filingX,
                 canChange: !model.isWorking && filingID == nil,
@@ -257,7 +248,7 @@ struct OrganizeView: View {
                 count: model.queue.count,
                 position: model.position,
                 photo: { [queue = model.queue] in queue[$0] },
-                isSorted: { model.isSorted($0) },
+                mark: model.marker(),
                 onTap: move)
             Theme.hairline.frame(width: 1, height: 36)
             Button {
@@ -505,7 +496,8 @@ struct OrganizeView: View {
     }
 }
 
-private struct AlbumPicker: View {
+/// All albums, with the ones an item is in checked. Tap one to add it or take it out.
+struct AlbumPicker: View {
     let albums: [Album]
     let checkedIDs: Set<String>
     let onMove: ([String]) -> Void

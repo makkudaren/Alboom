@@ -11,10 +11,20 @@ struct Album: Identifiable, Equatable {
 
     /// Photos the user wants gone are collected in an ordinary album with this
     /// name. Deleting them is left to the user, in the Photos app.
-    static let deleteTitle = "Delete"
+    static let deleteTitle = "[DELETE]"
+    /// What it was called before.
+    static let oldDeleteTitles = ["[ TO DELETE ]", "Delete"]
 
-    var isDeleteAlbum: Bool {
-        title.caseInsensitiveCompare(Self.deleteTitle) == .orderedSame
+    var isDeleteAlbum: Bool { Self.isDeleteTitle(title) }
+
+    static func isDeleteTitle(_ title: String) -> Bool {
+        isSameTitle(title, deleteTitle)
+    }
+
+    /// Ignores spaces and capitals, so "[ delete ]" is the same as "[DELETE]".
+    static func isSameTitle(_ one: String, _ other: String) -> Bool {
+        func plain(_ text: String) -> String { text.filter { !$0.isWhitespace }.lowercased() }
+        return plain(one) == plain(other)
     }
 }
 
@@ -212,6 +222,52 @@ enum PhotoStore {
             PHAssetCollectionChangeRequest(for: collection)?.title = title
         }
         guard try findAlbum(id).localizedTitle == title else { throw PhotoStoreError.notSaved }
+    }
+
+    /// Gives a Delete album with an older name the new one. If there already is an
+    /// album with the new name, moves everything into it instead and leaves the old
+    /// one empty. Returns whether anything changed.
+    static func replaceOldDeleteAlbums(in albums: [Album]) async throws -> Bool {
+        var newID = albums.first { $0.isEditable && $0.isDeleteAlbum }?.id
+        var isChanged = false
+        for title in Album.oldDeleteTitles {
+            for old in albums where old.isEditable && Album.isSameTitle(old.title, title) {
+                if let id = newID {
+                    let hasMoved = try await moveItems(from: old.id, to: id)
+                    isChanged = isChanged || hasMoved
+                } else {
+                    try await renameAlbum(old.id, to: Album.deleteTitle)
+                    newID = old.id
+                    isChanged = true
+                }
+            }
+        }
+        return isChanged
+    }
+
+    /// Returns false if there was nothing to move.
+    private static func moveItems(from oldID: String, to newID: String) async throws -> Bool {
+        let moving = ids(inAlbum: oldID)
+        guard !moving.isEmpty else { return false }
+        let collection = try findAlbum(newID)
+        let missing = Array(Set(moving).subtracting(ids(inAlbum: newID)))
+        if !missing.isEmpty {
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: missing, options: nil)
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCollectionChangeRequest(for: collection)?.addAssets(assets)
+            }
+        }
+        // Nothing leaves the old album until all of it is in the new one.
+        guard Set(moving).isSubset(of: ids(inAlbum: newID)) else {
+            throw PhotoStoreError.notSaved
+        }
+        try await remove(photoIDs: moving, fromAlbum: oldID)
+        return true
+    }
+
+    private static func ids(inAlbum id: String) -> [String] {
+        let contents = items(inAlbum: id)
+        return (0..<contents.count).map { contents.object(at: $0).localIdentifier }
     }
 
     /// Carries the new identifier out of the change block, which finishes

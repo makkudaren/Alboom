@@ -17,14 +17,17 @@ struct PhotoView: View {
     let asset: PHAsset
     /// Crops the photo to fill its space, for cards that are changing shape.
     let fills: Bool
+    var isZoomed = false
     @StateObject private var loader = PhotoLoader()
+    /// A larger version, only kept while zoomed because it takes a lot of memory.
+    @StateObject private var sharpLoader = PhotoLoader()
 
     var body: some View {
         // Color.clear takes the available space, so the layout stays put
         // whatever shape the photo is.
         Color.clear
             .overlay {
-                if let image = loader.image {
+                if let image = sharpLoader.image ?? loader.image {
                     Image(uiImage: image)
                         .resizable()
                         .aspectRatio(contentMode: fills ? .fill : .fit)
@@ -39,7 +42,19 @@ struct PhotoView: View {
                 }
             }
             .onAppear { loader.load(asset, pixels: 1400, contentMode: .aspectFit) }
-            .onDisappear { loader.clear() }
+            .onChange(of: isZoomed) { zoomed in
+                if zoomed {
+                    sharpLoader.load(
+                        asset, pixels: 4096, contentMode: .aspectFit,
+                        deliveryMode: .highQualityFormat)
+                } else {
+                    sharpLoader.clear()
+                }
+            }
+            .onDisappear {
+                loader.clear()
+                sharpLoader.clear()
+            }
     }
 }
 
@@ -70,6 +85,7 @@ struct Thumbnail: View {
             }
             .clipped()
             .contentShape(Rectangle())
+            .preference(key: CornerBrightnessKey.self, value: loader.cornerBrightness)
             .accessibilityHidden(true)
             .onAppear { load() }
             .onChange(of: asset?.localIdentifier) { _ in load() }
@@ -79,7 +95,7 @@ struct Thumbnail: View {
 
     private func load() {
         if let asset {
-            loader.load(asset, pixels: 300, contentMode: .aspectFill)
+            loader.load(asset, pixels: 300, contentMode: .aspectFill, measuresCorner: true)
         } else {
             loader.clear()
         }
@@ -103,16 +119,25 @@ struct DurationLabel: View {
 final class PhotoLoader: ObservableObject {
     @Published private(set) var image: UIImage?
     @Published private(set) var failed = false
+    /// Set together with the image, if it was asked for.
+    private(set) var cornerBrightness: CGFloat?
     private var requestID: PHImageRequestID?
     /// Identifies the latest request, so late results of older ones are ignored.
     private var generation = 0
 
-    func load(_ asset: PHAsset, pixels: CGFloat, contentMode: PHImageContentMode) {
+    /// Shows a quick preview first, unless `deliveryMode` says otherwise.
+    func load(
+        _ asset: PHAsset,
+        pixels: CGFloat,
+        contentMode: PHImageContentMode,
+        deliveryMode: PHImageRequestOptionsDeliveryMode = .opportunistic,
+        measuresCorner: Bool = false
+    ) {
         clear()
         let generation = self.generation
 
         let options = PHImageRequestOptions()
-        options.deliveryMode = .opportunistic
+        options.deliveryMode = deliveryMode
         options.isNetworkAccessAllowed = true
 
         requestID = PHImageManager.default().requestImage(
@@ -126,6 +151,7 @@ final class PhotoLoader: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, self.generation == generation else { return }
                 if let image {
+                    self.cornerBrightness = measuresCorner ? image.cornerBrightness : nil
                     self.image = image
                 } else if hasError {
                     self.failed = true
@@ -140,6 +166,7 @@ final class PhotoLoader: ObservableObject {
             PHImageManager.default().cancelImageRequest(requestID)
         }
         requestID = nil
+        cornerBrightness = nil
         image = nil
         failed = false
     }

@@ -174,28 +174,43 @@ struct ProgressBar: View {
     }
 }
 
-/// The bar at the top of a screen, with a Done button when it's a sheet.
+/// The bar at the top of a screen, with a Done button when it's a sheet, or an arrow
+/// to go back.
 struct ScreenHeader<Actions: View>: View {
     let title: String
     let subtitle: String
+    let onBack: (() -> Void)?
     let onClose: (() -> Void)?
-    /// Buttons before Done.
+    /// Buttons on the right, before Done.
     let actions: Actions
 
     init(
         title: String,
         subtitle: String,
+        onBack: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil,
         @ViewBuilder actions: () -> Actions
     ) {
         self.title = title
         self.subtitle = subtitle
+        self.onBack = onBack
         self.onClose = onClose
         self.actions = actions()
     }
 
     var body: some View {
         HStack(spacing: 8) {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Back")
+                // The arrow lines up with the titles of other screens.
+                .padding(.horizontal, -12)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -225,6 +240,31 @@ struct ScreenHeader<Actions: View>: View {
 extension ScreenHeader where Actions == EmptyView {
     init(title: String, subtitle: String, onClose: (() -> Void)? = nil) {
         self.init(title: title, subtitle: subtitle, onClose: onClose, actions: { EmptyView() })
+    }
+}
+
+/// A short message at the bottom that goes away by itself.
+struct NoticeView: View {
+    let notice: SorterModel.Notice
+    let onEnd: () -> Void
+
+    var body: some View {
+        Text(notice.text)
+            .font(.footnote.weight(.medium))
+            .foregroundColor(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: 8).fill(.black))
+            .padding(.bottom, 12)
+            .allowsHitTesting(false)
+            .task(id: notice.id) {
+                UIAccessibility.post(notification: .announcement, argument: notice.text)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                // A newer notice cancels this task and gets its own time.
+                if !Task.isCancelled { onEnd() }
+            }
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 }
 

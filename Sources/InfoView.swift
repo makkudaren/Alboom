@@ -39,12 +39,37 @@ struct InfoView: View {
                 }
                 .padding(16)
             }
+            footer
         }
         .background(Theme.page.ignoresSafeArea())
         .task {
             file = await PhotoDetails.file(of: asset)
             camera = await PhotoDetails.camera(of: asset)
         }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(photosHint)
+                .font(.caption)
+                .foregroundColor(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                PhotosApp.open(at: asset)
+            } label: {
+                Text("Open Photos")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(SecondaryButtonStyle())
+        }
+        .padding(16)
+        .background(Theme.surface.ignoresSafeArea(edges: .bottom))
+    }
+
+    private var photosHint: String {
+        let hint = "Photos may open on your recent items instead of this one."
+        guard let date = asset.creationDate else { return hint }
+        return hint + " Look for \(date.formatted(date: .abbreviated, time: .shortened))."
     }
 
     private var generalRows: [Row] {

@@ -18,6 +18,31 @@ private struct LayoutButton: View {
     }
 }
 
+/// Shows or hides what's in the Delete album, in every timeline.
+private struct ShowDeletedToggle: View {
+    @AppStorage(PhotoList.showsDeletedKey) private var showsDeleted = true
+
+    var body: some View {
+        Toggle(isOn: $showsDeleted) {
+            Label("Show deleted items", systemImage: "trash")
+        }
+    }
+}
+
+/// The three dots that open a menu.
+private struct MoreMenu<Items: View>: View {
+    @ViewBuilder let items: () -> Items
+
+    var body: some View {
+        Menu(content: items) {
+            Image(systemName: "ellipsis.circle")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("More")
+    }
+}
+
 /// The Photos tab: the whole library, only videos or only favorites.
 struct LibraryView: View {
     private enum Filter: String, CaseIterable {
@@ -30,17 +55,20 @@ struct LibraryView: View {
         let filter: Filter
         let timeline: PhotoTimeline
 
-        init(_ filter: Filter) {
+        init(_ filter: Filter, hiding hiddenIDs: Set<String>) {
             self.filter = filter
+            let result: PHFetchResult<PHAsset>
             switch filter {
-            case .timeline: timeline = PhotoTimeline(PhotoStore.allItems())
-            case .videos: timeline = PhotoTimeline(PhotoStore.videos())
-            case .favorites: timeline = PhotoTimeline(PhotoStore.favorites())
+            case .timeline: result = PhotoStore.allItems()
+            case .videos: result = PhotoStore.videos()
+            case .favorites: result = PhotoStore.favorites()
             }
+            timeline = PhotoTimeline(PhotoList(result, hiding: hiddenIDs))
         }
     }
 
     @ObservedObject var model: SorterModel
+    @AppStorage(PhotoList.showsDeletedKey) private var showsDeleted = true
     @State private var filter = Filter.timeline
     /// What's on screen. Nil until the first load is done.
     @State private var contents: Contents?
@@ -48,7 +76,10 @@ struct LibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(title: "Photos", subtitle: subtitle, actions: {
-                LayoutButton()
+                HStack(spacing: 0) {
+                    LayoutButton()
+                    MoreMenu { ShowDeletedToggle() }
+                }
             })
             Picker("Show", selection: $filter) {
                 ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
@@ -59,9 +90,7 @@ struct LibraryView: View {
             // Layered, so one grid can fade into the other.
             ZStack {
                 if let contents, contents.timeline.photos.count > 0 {
-                    BrowsableTimeline(
-                        timeline: contents.timeline,
-                        albumNames: { model.albumNames(of: $0) })
+                    BrowsableTimeline(model: model, timeline: contents.timeline)
                         .id(contents.filter)
                         .transition(.opacity)
                 } else if contents != nil {
@@ -77,8 +106,14 @@ struct LibraryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Theme.page.ignoresSafeArea())
-        // Runs again when the filter or the library changes.
-        .task(id: "\(filter.rawValue) \(model.loadCount)") { await load() }
+        .task(id: loadID) { await load() }
+    }
+
+    /// Loads again when the filter or the library changes. Deleting something only
+    /// matters here when it has to disappear.
+    private var loadID: String {
+        let deleted = showsDeleted ? "shown" : "\(model.deleteCount) hidden"
+        return "\(filter.rawValue) \(model.loadCount) \(deleted)"
     }
 
     private var subtitle: String {
@@ -90,12 +125,18 @@ struct LibraryView: View {
     /// background while the previous grid stays on screen.
     private func load() async {
         let filter = self.filter
-        let loaded = await Task.detached(priority: .userInitiated) { Contents(filter) }.value
+        let hiddenIDs = showsDeleted ? [] : model.deletedIDs
+        let loaded = await Task.detached(priority: .userInitiated) {
+            Contents(filter, hiding: hiddenIDs)
+        }.value
         if Task.isCancelled { return }
         withAnimation(.easeOut(duration: 0.2)) { contents = loaded }
     }
 
     private var emptyText: String {
+        if !showsDeleted && model.deleteCount > 0 {
+            return "Nothing to show. Deleted items are hidden."
+        }
         switch filter {
         case .timeline: return "Photos and videos you take or save will show up here."
         case .videos: return "Videos you take or save will show up here."
@@ -132,7 +173,7 @@ struct AlbumsView: View {
     }
 
     private var subtitle: String {
-        let count = model.albums.count
+        let count = model.albumsWithDelete.count
         guard count > 1 else { return count == 1 ? "1 album" : "0 albums" }
         return "\(count.formatted()) albums \u{00B7} Hold and drag to reorder"
     }
@@ -142,7 +183,7 @@ struct AlbumsView: View {
             ScreenHeader(
                 title: "Albums",
                 subtitle: subtitle)
-            if model.albums.isEmpty {
+            if model.albumsWithDelete.isEmpty {
                 MessageView(
                     icon: "folder",
                     title: "No albums yet",
@@ -154,7 +195,7 @@ struct AlbumsView: View {
                 .frame(maxHeight: .infinity)
             } else {
                 AlbumGrid(
-                    albums: model.albums,
+                    albums: model.albumsWithDelete,
                     onTap: { path = [$0.id] },
                     onMove: { model.setAlbumOrder($0) })
                 Button {
@@ -181,6 +222,7 @@ struct AlbumsView: View {
 private struct AlbumPage: View {
     @ObservedObject var model: SorterModel
     let albumID: String
+    @AppStorage(PhotoList.showsDeletedKey) private var showsDeleted = true
     /// Nil until the first load is done.
     @State private var timeline: PhotoTimeline?
     @State private var isRenaming = false
@@ -189,7 +231,7 @@ private struct AlbumPage: View {
     @State private var problem: String?
 
     private var album: Album? {
-        model.albums.first { $0.id == albumID }
+        model.albumsWithDelete.first { $0.id == albumID }
     }
 
     private var title: String { album?.title ?? "Album" }
@@ -229,20 +271,13 @@ private struct AlbumPage: View {
                 .accessibilityElement(children: .combine)
             }
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button("Rename") {
-                    problem = nil
-                    newTitle = title
-                    isRenaming = true
-                }
-                .font(.footnote.weight(.medium))
-                .disabled(album == nil)
                 if let timeline, timeline.photos.count > 0 { LayoutButton() }
+                moreMenu
             }
         }
         .toolbarBackground(Theme.surface, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        // Runs again when something is added to the album or taken out.
-        .task(id: "\(model.loadCount) \(album?.count ?? 0)") { await load() }
+        .task(id: loadID) { await load() }
         .alert("Rename album", isPresented: $isRenaming) {
             TextField("Album name", text: $newTitle)
             Button("Cancel", role: .cancel) {}
@@ -250,12 +285,46 @@ private struct AlbumPage: View {
         }
     }
 
+    /// The Delete album itself always shows everything.
+    private var hidesDeleted: Bool { !showsDeleted && album?.isDeleteAlbum != true }
+
+    /// Loads again when something is added to the album or taken out.
+    private var loadID: String {
+        let deleted = hidesDeleted ? "\(model.deleteCount) hidden" : "shown"
+        return "\(model.loadCount) \(album?.count ?? 0) \(deleted)"
+    }
+
+    private var moreMenu: some View {
+        MoreMenu {
+            if album?.isDeleteAlbum != true { ShowDeletedToggle() }
+            // iOS has no link to an album, so this says where to find it.
+            Section("In Photos, look for \u{201C}\(title)\u{201D} under Albums") {
+                Button {
+                    PhotosApp.open()
+                } label: {
+                    Label("Open Photos", systemImage: "photo.on.rectangle")
+                }
+            }
+            Button {
+                problem = nil
+                newTitle = title
+                isRenaming = true
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+            // The app finds the Delete album by its name.
+            .disabled(album?.isDeleteAlbum ?? true)
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
         if let timeline, timeline.photos.count > 0 {
-            BrowsableTimeline(timeline: timeline, albumNames: { model.albumNames(of: $0) })
+            BrowsableTimeline(model: model, timeline: timeline)
         } else if timeline != nil {
-            Text("This album is empty. Add to it from the Organize tab.")
+            Text(hidesDeleted && (album?.count ?? 0) > 0
+                ? "Nothing to show. Deleted items are hidden."
+                : "This album is empty. Add to it from the Organize tab.")
                 .font(.footnote)
                 .foregroundColor(Theme.secondaryText)
                 .multilineTextAlignment(.center)
@@ -267,8 +336,10 @@ private struct AlbumPage: View {
 
     private func load() async {
         let id = albumID
+        let hiddenIDs = hidesDeleted ? model.deletedIDs : []
         let loaded = await Task.detached(priority: .userInitiated) {
-            PhotoTimeline(PhotoStore.items(inAlbum: id, sortedByDate: true))
+            PhotoTimeline(PhotoList(
+                PhotoStore.items(inAlbum: id, sortedByDate: true), hiding: hiddenIDs))
         }.value
         if !Task.isCancelled { timeline = loaded }
     }

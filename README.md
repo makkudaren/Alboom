@@ -6,13 +6,16 @@ what isn't in any album yet, one at a time.
 
 - Swipe left to skip and right to bring the last one back.
 - Tap an album to file the current item, or create a new one.
-- Swipe up to move it to an album called "Delete".
+- Swipe up to move it to an album called "[DELETE]". The app creates that album
+  if you don't have it yet.
 - Pull down to make it a favorite.
 - Tap a video to play or pause it. Hold a Live Photo to play it. Both play with
   sound, even when the iPhone is set to silent.
+- Pinch or double-tap to zoom in, and drag to move around. Double-tap again to
+  zoom out.
 - Undo reverses filing, deleting and favorites.
 - Tap the info button for the date, file size, resolution, camera settings and
-  location.
+  location, and to open Photos.
 - Small previews above the photo show what comes next. Tap one to go to it.
 - Turn on "Include sorted" to go through items that are already in albums too.
   Tap another album to add an item to it, or a checked album to take it out.
@@ -22,16 +25,31 @@ or any single month or year. The batch and your albums can both be shown as
 grids. The batch grid dims and labels what's already in an album, and progress
 bars show how far you've got. The Photos tab and each album can be split by month
 and day, or shown as one plain grid. Drag the handle that appears at the side to
-scroll through time. Pull an open photo down to go back to the grid.
+scroll through time. Pull an open photo up or down, or
+pinch it small, to go back to the grid. Tap it to hide everything around it.
+
+The buttons at the top of an open photo show its details, show and change which
+albums it's in, and move it to "[DELETE]" or back. What's in that album looks almost
+black everywhere, and has a thin red line and a trash icon at the top when you open it. To hide it
+from the Photos tab and your albums, turn off "Show deleted items" in the menu with
+the three dots. A tiny folder in the corner means that something is in an album.
 
 To change the order of your albums, tap Reorder on the Organize screen, then hold
 an album and drag it. The Albums tab shows them in the same order. This doesn't change their order in
-the Photos app. You can rename an album from its page.
+the Photos app. An album's page has a menu for renaming it and for opening Photos.
+
+Apple has no official link to one photo or album. The app asks Photos to show the
+photo, but iOS may open your recent items instead, so the button says which date
+or album to look for. Opening Photos never changes anything.
 
 **The app never deletes or edits photos or videos.** It only changes albums and
-favorites. The Delete album is an ordinary album, and the red number on the trash
+favorites. "[DELETE]" is an ordinary album, and the red number on the trash
 icon is how many items are in it. To delete them, open that album in the Photos
 app and delete them there. Choose Delete, not Remove from Album.
+
+That album used to be called "Delete" or "[ TO DELETE ]". The app renames it once. If
+you already have a "[DELETE]" album, it moves the items there instead and leaves the
+old album empty.
 
 Requires iOS 16 and full photo access, because iOS doesn't let apps with limited
 access see your albums.
@@ -74,10 +92,14 @@ at 120 and 180 pixels, so export both again after changing it.
 ## Code
 
 - `PhotoStore.swift` does all reading from and writing to the photo library.
+- `PhotosApp.swift` opens Apple's Photos app.
 - `SorterModel.swift` holds the batch, your place in it and the undo history.
 - `PhotoGroup.swift` defines the time periods and counts the photos in each.
 - `OrganizeView.swift` is the main screen. `SwipePager.swift` draws its cards and
   handles the gestures, and `Filmstrip.swift` shows the small previews.
+- `PhotoZoom.swift` handles pinching, double-tapping and moving a zoomed photo.
+- `PhotoActions.swift` has the buttons on an open photo, and `PhotoMark.swift` draws
+  what previews show about an item.
 - `InfoView.swift` shows the details that `PhotoDetails.swift` reads.
 - `TimelineGrid.swift` is the grid in the Photos tab and in albums, with its scroll
   handle. `PhotoDay.swift` splits the photos into days for it.

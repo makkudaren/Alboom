@@ -38,6 +38,7 @@ struct TimelineGrid: UIViewRepresentable {
     let timeline: PhotoTimeline
     let layout: PhotoLayout
     let proxy: TimelineGridProxy
+    let mark: (PHAsset) -> PhotoMark
     let onTap: (Int) -> Void
 
     func makeUIView(context: Context) -> TimelineGridView {
@@ -48,12 +49,15 @@ struct TimelineGrid: UIViewRepresentable {
 
     func updateUIView(_ view: TimelineGridView, context: Context) {
         view.onTap = onTap
+        view.mark = mark
         view.show(timeline, as: layout)
+        view.updateMarks()
     }
 }
 
 final class TimelineGridView: UIView {
     var onTap: (Int) -> Void = { _ in }
+    var mark: (PHAsset) -> PhotoMark = { _ in .plain }
 
     private static let spacing: CGFloat = 2
     private static let handleSize = CGSize(width: 44, height: 56)
@@ -136,6 +140,23 @@ final class TimelineGridView: UIView {
                 old.removeFromSuperview()
             }
         }
+    }
+
+    /// Previews that come into view later get theirs at that moment.
+    func updateMarks() {
+        for path in collection.indexPathsForVisibleItems {
+            guard let cell = collection.cellForItem(at: path) else { continue }
+            updateMark(of: cell, at: path)
+        }
+    }
+
+    private func updateMark(of cell: UICollectionViewCell, at path: IndexPath) {
+        // The grid may still be showing cells of an older, longer list.
+        guard sections.indices.contains(path.section),
+              path.item < sections[path.section].range.count
+        else { return }
+        let photo = timeline.photos.object(at: photoIndex(at: path))
+        (cell as? ThumbnailCell)?.show(mark(photo))
     }
 
     fileprivate func frame(ofPhoto index: Int) -> CGRect? {
@@ -378,6 +399,14 @@ extension TimelineGridView: UICollectionViewDataSource, UICollectionViewDelegate
         onTap(photoIndex(at: indexPath))
     }
 
+    func collectionView(
+        _ collectionView: UICollectionView,
+        willDisplay cell: UICollectionViewCell,
+        forItemAt indexPath: IndexPath
+    ) {
+        updateMark(of: cell, at: indexPath)
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let offset = scrollView.contentOffset.y
         isPassing = abs(offset - lastOffset) > bounds.height
@@ -426,6 +455,11 @@ private struct DayHeader: View {
 private final class ThumbnailCell: UICollectionViewCell {
     private let imageView = UIImageView()
     private let lengthLabel = UILabel()
+    private let shade = UIView()
+    private let albumIcon = UIImageView(image: UIImage(
+        systemName: "folder.fill",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 8)))
+    private var mark = PhotoMark.plain
     private let loader = PhotoLoader()
     private var imageUpdates: AnyCancellable?
     private var waiting: Task<Void, Never>?
@@ -440,6 +474,21 @@ private final class ThumbnailCell: UICollectionViewCell {
         imageView.frame = contentView.bounds
         imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(imageView)
+
+        shade.backgroundColor = .black.withAlphaComponent(PhotoMark.shade)
+        shade.frame = contentView.bounds
+        shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(shade)
+        albumIcon.layer.shadowOpacity = 0.4
+        albumIcon.layer.shadowRadius = 1
+        albumIcon.layer.shadowOffset = .zero
+        albumIcon.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(albumIcon)
+        NSLayoutConstraint.activate([
+            albumIcon.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -5),
+            albumIcon.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+        ])
+        show(.plain)
 
         lengthLabel.font = UIFontMetrics(forTextStyle: .caption2)
             .scaledFont(for: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold))
@@ -465,10 +514,29 @@ private final class ThumbnailCell: UICollectionViewCell {
         fatalError("Only made in code")
     }
 
+    /// Looks the same as `MarkOverlay`.
+    func show(_ mark: PhotoMark) {
+        let hasChanged = mark != self.mark
+        self.mark = mark
+        shade.alpha = mark == .deleted ? 1 : 0
+        albumIcon.alpha = mark == .inAlbum ? 1 : 0
+        accessibilityValue = mark.accessibilityText
+        if hasChanged { colorAlbumIcon() }
+    }
+
+    private func colorAlbumIcon() {
+        // Measuring the picture takes a moment, so only where it's needed.
+        guard mark == .inAlbum else { return }
+        let isBlack = PhotoMark.hasBlackIcon(on: imageView.image?.cornerBrightness)
+        albumIcon.tintColor = isBlack ? .black : .white
+        albumIcon.layer.shadowColor = (isBlack ? UIColor.white : .black).cgColor
+    }
+
     /// Fades a picture in if the cell was empty.
     private func show(_ image: UIImage?) {
         let wasEmpty = imageView.image == nil
         imageView.image = image
+        colorAlbumIcon()
         guard wasEmpty, image != nil else { return }
         imageView.alpha = 0
         UIView.animate(withDuration: 0.15, delay: 0, options: .allowUserInteraction) {

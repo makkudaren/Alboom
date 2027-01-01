@@ -9,17 +9,22 @@ struct MediaPage: View {
     /// Whether this page is the one on screen. Videos stop when it isn't.
     let isActive: Bool
     let fills: Bool
+    /// Hides labels, which would be enlarged too, and loads a sharper picture.
+    let isZoomed: Bool
     /// Gets whether a Live Photo is being held.
     let onHold: (Bool) -> Void
 
     var body: some View {
         if asset.mediaType == .video {
-            VideoPage(asset: asset, label: label, isActive: isActive, fills: fills)
+            VideoPage(
+                asset: asset, label: label, isActive: isActive, fills: fills,
+                isZoomed: isZoomed)
         } else if asset.isLivePhoto {
             LivePhotoPage(
-                asset: asset, label: label, isActive: isActive, fills: fills, onHold: onHold)
+                asset: asset, label: label, isActive: isActive, fills: fills,
+                isZoomed: isZoomed, onHold: onHold)
         } else {
-            PhotoView(asset: asset, fills: fills)
+            PhotoView(asset: asset, fills: fills, isZoomed: isZoomed)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Photo \(label)")
         }
@@ -32,22 +37,25 @@ private struct VideoPage: View {
     let label: String
     let isActive: Bool
     let fills: Bool
+    let isZoomed: Bool
 
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var playback = VideoPlayback()
 
     var body: some View {
         ZStack {
-            PhotoView(asset: asset, fills: fills)
+            PhotoView(asset: asset, fills: fills, isZoomed: isZoomed)
             if let player = playback.player {
                 PlayerLayerView(player: player)
                     .allowsHitTesting(false)
             }
             control
         }
-        .overlay(alignment: .bottom) { timeLabel }
+        .overlay(alignment: .bottom) { timeLabel.opacity(isZoomed ? 0 : 1) }
         .contentShape(Rectangle())
-        .onTapGesture { playback.toggle(asset) }
+        // Waits to see if a second tap follows, because that zooms. The pager does that.
+        .gesture(TapGesture(count: 2).exclusively(
+            before: TapGesture().onEnded { playback.toggle(asset) }))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Video \(label), \(asset.durationText)")
         .accessibilityHint(playback.isPlaying ? "Pauses the video" : "Plays the video")
@@ -70,7 +78,7 @@ private struct VideoPage: View {
             ProgressView()
                 .padding(16)
                 .background(Circle().fill(.black.opacity(0.6)))
-        } else if !playback.isPlaying {
+        } else if !playback.isPlaying && !isZoomed {
             Image(systemName: "play.fill")
                 .font(.title2)
                 .foregroundColor(.white)

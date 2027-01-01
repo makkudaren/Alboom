@@ -18,6 +18,13 @@ final class SorterModel: ObservableObject {
         case added(PHAsset, albumID: String, position: Int)
         case removed(PHAsset, albumID: String, index: Int?, position: Int)
         case favorited(PHAsset, wasFavorite: Bool)
+
+        var photo: PHAsset {
+            switch self {
+            case .added(let photo, _, _), .removed(let photo, _, _, _), .favorited(let photo, _):
+                return photo
+            }
+        }
     }
 
     /// A short message that goes away by itself.
@@ -54,6 +61,9 @@ final class SorterModel: ObservableObject {
     private var albumOrder = UserDefaults.standard.stringArray(
         forKey: SorterModel.albumOrderKey) ?? []
     private static let albumOrderKey = "albumOrder"
+    /// Set once Delete albums with an older name have been replaced. After that, an
+    /// album with such a name is like any other.
+    static let replacedDeleteAlbumsKey = "replacedDeleteAlbums"
 
     /// Every photo and video as of the last load, newest first.
     private var items: [PHAsset] = []
@@ -67,8 +77,9 @@ final class SorterModel: ObservableObject {
     var current: PHAsset? { queue.indices.contains(position) ? queue[position] : nil }
     var canUndo: Bool { !history.isEmpty && !isWorking }
 
-    /// The albums to sort into. The Delete album is shown separately.
+    /// The albums to sort into. The Delete album has its own button.
     var albums: [Album] { allAlbums.filter { $0.isEditable && !$0.isDeleteAlbum } }
+    var albumsWithDelete: [Album] { allAlbums.filter(\.isEditable) }
     var deleteAlbum: Album? { allAlbums.first { $0.isEditable && $0.isDeleteAlbum } }
     var deleteCount: Int { deleteAlbum?.count ?? 0 }
 
@@ -83,6 +94,33 @@ final class SorterModel: ObservableObject {
     func isMember(_ photo: PHAsset, of album: Album?) -> Bool {
         guard let album else { return false }
         return memberships[photo.localIdentifier]?.contains(album.id) == true
+    }
+
+    func isDeleted(_ photo: PHAsset) -> Bool {
+        isMember(photo, of: deleteAlbum)
+    }
+
+    /// The identifiers of everything in the Delete album.
+    var deletedIDs: Set<String> {
+        guard let id = deleteAlbum?.id else { return [] }
+        return Set(memberships.filter { $0.value.contains(id) }.keys)
+    }
+
+    /// Looks up what previews show. Finds the Delete album only once, because grids
+    /// have many previews.
+    func marker() -> (PHAsset) -> PhotoMark {
+        let deleteID = deleteAlbum?.id
+        return { photo in
+            guard let ids = self.memberships[photo.localIdentifier] else { return .plain }
+            if let deleteID, ids.contains(deleteID) { return .deleted }
+            return .inAlbum
+        }
+    }
+
+    /// The albums an item is in, without the Delete album.
+    func albums(of photo: PHAsset) -> [Album] {
+        guard let ids = memberships[photo.localIdentifier] else { return [] }
+        return allAlbums.filter { ids.contains($0.id) && !$0.isDeleteAlbum }
     }
 
     /// The names of the albums an item is in, or nil if it isn't in any.
@@ -122,7 +160,10 @@ final class SorterModel: ObservableObject {
         case .authorized:
             isWorking = true
             defer { isWorking = false }
-            let snapshot = await PhotoStore.load()
+            var snapshot = await PhotoStore.load()
+            if await replaceOldDeleteAlbums(in: snapshot.albums) {
+                snapshot = await PhotoStore.load()
+            }
             items = snapshot.items
             memberships = snapshot.memberships
             favoriteChanges.removeAll()
@@ -136,6 +177,19 @@ final class SorterModel: ObservableObject {
             phase = .noAccess(isLimited: true)
         default:
             phase = .noAccess(isLimited: false)
+        }
+    }
+
+    /// Only does something the first time. Returns whether to load again.
+    private func replaceOldDeleteAlbums(in albums: [Album]) async -> Bool {
+        guard !UserDefaults.standard.bool(forKey: Self.replacedDeleteAlbumsKey) else { return false }
+        do {
+            let changed = try await PhotoStore.replaceOldDeleteAlbums(in: albums)
+            UserDefaults.standard.set(true, forKey: Self.replacedDeleteAlbumsKey)
+            return changed
+        } catch {
+            // Nothing is lost. It's tried again at the next load.
+            return true
         }
     }
 
@@ -228,6 +282,69 @@ final class SorterModel: ObservableObject {
         return isMember(photo, of: deleteAlbum)
     }
 
+    // MARK: - Changing any photo
+
+    // For an open photo, which doesn't have to be in the batch. These return what
+    // went wrong, or nil. They aren't part of Undo, because the same button
+    // reverses them.
+
+    func setDeleted(_ isDeleted: Bool, _ photo: PHAsset) async -> String? {
+        if let deleteAlbum { return await setMember(isDeleted, photo, of: deleteAlbum) }
+        guard isDeleted else { return nil }
+        return await add(photo, toAlbumTitled: Album.deleteTitle)
+    }
+
+    func setMember(_ isMember: Bool, _ photo: PHAsset, of album: Album) async -> String? {
+        guard self.isMember(photo, of: album) != isMember else { return nil }
+        let id = photo.localIdentifier
+        return await change(photo) {
+            var isChanged = true
+            if isMember {
+                isChanged = try await PhotoStore.add(photoID: id, toAlbum: album.id)
+            } else {
+                try await PhotoStore.remove(photoIDs: [id], fromAlbum: album.id)
+            }
+            self.setMembership(photo, albumID: album.id, isMember: isMember)
+            self.updateAlbum(album.id, countBy: isChanged ? (isMember ? 1 : -1) : 0)
+        }
+    }
+
+    /// Creates the album if there is none with that name.
+    func add(_ photo: PHAsset, toAlbumTitled rawTitle: String) async -> String? {
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return "An album needs a name." }
+        if let existing = album(titled: title) {
+            return await setMember(true, photo, of: existing)
+        }
+        return await change(photo) {
+            let id = try await PhotoStore.createAlbum(
+                titled: title, photoID: photo.localIdentifier)
+            self.insertAlbum(id: id, title: title)
+            self.setMembership(photo, albumID: id, isMember: true)
+            self.updateAlbum(id, countBy: 1)
+        }
+    }
+
+    private func change(_ photo: PHAsset, _ change: () async throws -> Void) async -> String? {
+        guard !isWorking else { return "Another change is still being saved. Try again." }
+        isWorking = true
+        do {
+            try await change()
+        } catch {
+            isWorking = false
+            history.removeAll()
+            await reload()
+            return error.localizedDescription
+        }
+        isWorking = false
+        // Undoing an older step for this photo would no longer be right.
+        history.removeAll { $0.photo == photo }
+        rebuildQueue()
+        return nil
+    }
+
+    // MARK: - Albums
+
     func putBack(photoIDs: Set<String>) async {
         guard let album = deleteAlbum, !photoIDs.isEmpty else { return }
         await perform {
@@ -248,7 +365,13 @@ final class SorterModel: ObservableObject {
 
     /// Shows the albums in this order everywhere in the app. It's only kept in the
     /// app, so the order in Photos stays as it is.
-    func setAlbumOrder(_ ids: [String]) {
+    func setAlbumOrder(_ newOrder: [String]) {
+        var ids = newOrder
+        // The Organize screen leaves out the Delete album, so it keeps its place.
+        if !ids.isEmpty, let deleteAlbum, !ids.contains(deleteAlbum.id),
+           let index = albumsWithDelete.firstIndex(of: deleteAlbum) {
+            ids.insert(deleteAlbum.id, at: min(index, ids.count))
+        }
         albumOrder = ids
         UserDefaults.standard.set(ids, forKey: Self.albumOrderKey)
         sortAlbums()
@@ -258,7 +381,7 @@ final class SorterModel: ObservableObject {
     func rename(_ album: Album, to rawTitle: String) async -> String? {
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if title.isEmpty { return "An album needs a name." }
-        if title.caseInsensitiveCompare(Album.deleteTitle) == .orderedSame {
+        if Album.isDeleteTitle(title) {
             return "The name \u{201C}\(Album.deleteTitle)\u{201D} is used for things you want to delete. Choose another one."
         }
         if let existing = self.album(titled: title), existing.id != album.id {
@@ -410,7 +533,8 @@ final class SorterModel: ObservableObject {
     }
 
     private func album(titled title: String) -> Album? {
-        allAlbums.first {
+        if Album.isDeleteTitle(title) { return deleteAlbum }
+        return allAlbums.first {
             $0.isEditable && $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame
         }
     }

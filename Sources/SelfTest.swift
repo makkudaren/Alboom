@@ -1,6 +1,7 @@
 #if targetEnvironment(simulator)
 import CryptoKit
 import Photos
+import UIKit
 
 /// Sorts real items in the simulator's library, then checks that every
 /// original file is still there and byte for byte the same. The safety check
@@ -51,6 +52,11 @@ enum SelfTest {
         let total = model.queue.count
         try check(total >= 2, "not enough unsorted items to test with")
 
+        try await replaceOldDeleteAlbums(model, total: total)
+        try checkHiding()
+        try checkAlbumIcon()
+        try await changeOpenPhoto(model, total: total)
+
         // One of each kind, so videos go through the same steps as photos.
         let firstVideo = model.queue.firstIndex { $0.mediaType == .video }
         let firstPhoto = model.queue.firstIndex { $0.mediaType == .image }
@@ -73,6 +79,79 @@ enum SelfTest {
             throw Failure(description: "an item changed: \(changes.joined(separator: "; "))")
         }
         print("All \(after.count) items are unchanged")
+    }
+
+    /// Leaving out an item shifts the ones after it.
+    private static func checkHiding() throws {
+        let result = PhotoStore.allItems()
+        let all = PhotoList(result)
+        let hidden = all.object(at: 0)
+        let list = PhotoList(result, hiding: [hidden.localIdentifier])
+        try check(list.count == all.count - 1, "hiding an item left out the wrong number")
+        try check(list.index(of: hidden) == nil, "a hidden item is still listed")
+        try check(
+            list.object(at: 0) == all.object(at: 1) && list.index(of: all.object(at: 1)) == 0,
+            "hiding an item mixed up the others")
+    }
+
+    /// The icon's color depends on the corner it's in, and on nothing else.
+    private static func checkAlbumIcon() throws {
+        for (corner, rest) in [(UIColor.white, UIColor.black), (.black, .white)] {
+            let size = CGSize(width: 300, height: 200)
+            let picture = UIGraphicsImageRenderer(size: size).image { context in
+                rest.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                corner.setFill()
+                context.fill(CGRect(x: 210, y: 0, width: 40, height: 40))
+            }
+            try check(
+                PhotoMark.hasBlackIcon(on: picture.cornerBrightness) == (corner == .white),
+                "the album icon has the wrong color")
+        }
+    }
+
+    /// The first old album gets the new name. What's in the second one moves to it.
+    private static func replaceOldDeleteAlbums(_ model: SorterModel, total: Int) async throws {
+        let ids = model.queue.prefix(2).map(\.localIdentifier)
+        for (index, (id, title)) in zip(ids, Album.oldDeleteTitles).enumerated() {
+            _ = try await PhotoStore.createAlbum(titled: title, photoID: id)
+            UserDefaults.standard.set(false, forKey: SorterModel.replacedDeleteAlbumsKey)
+            await model.reload()
+            guard let album = model.deleteAlbum else {
+                throw Failure(description: "the old Delete album wasn't replaced")
+            }
+            let contents = PhotoStore.items(inAlbum: album.id)
+            let found = Set((0..<contents.count).map { contents.object(at: $0).localIdentifier })
+            try check(found == Set(ids.prefix(index + 1)), "the Delete album has the wrong items")
+            try check(
+                self.contents(of: title, in: model).isEmpty,
+                "items stayed in the old Delete album")
+        }
+        await model.putBack(photoIDs: Set(ids))
+        try check(model.deleteCount == 0, "the Delete album isn't empty")
+        try check(model.queue.count == total, "putting back didn't return both items")
+    }
+
+    /// The buttons on an open photo, which doesn't have to be the current one.
+    private static func changeOpenPhoto(_ model: SorterModel, total: Int) async throws {
+        model.move(to: 0)
+        let item = model.queue[1]
+        var problem = await model.setDeleted(true, item)
+        try check(problem == nil && model.isDeleted(item), "deleting failed: \(problem ?? "")")
+        try check(model.queue.count == total - 1, "a deleted item stayed in the batch")
+        problem = await model.add(item, toAlbumTitled: "Self test open")
+        try check(problem == nil, "adding an open item failed: \(problem ?? "")")
+        try check(
+            contents(of: "Self test open", in: model) == [item.localIdentifier],
+            "the open item isn't in the album")
+        problem = await model.setDeleted(false, item)
+        try check(problem == nil && !model.isDeleted(item), "putting back failed: \(problem ?? "")")
+        for album in model.albums(of: item) {
+            problem = await model.setMember(false, item, of: album)
+            try check(problem == nil, "removing an open item failed: \(problem ?? "")")
+        }
+        try check(model.albums(of: item).isEmpty, "the open item is still in an album")
+        try check(model.queue.count == total, "the open item didn't return to the batch")
     }
 
     private static func sortAndUndo(_ model: SorterModel, at index: Int, total: Int) async throws {
@@ -162,8 +241,8 @@ enum SelfTest {
         guard let album = model.albums.first(where: { $0.title == title }) else {
             throw Failure(description: "the album to rename is missing")
         }
-        let reserved = await model.rename(album, to: " delete ")
-        try check(reserved != nil, "an album could be renamed to Delete")
+        let reserved = await model.rename(album, to: " [ delete ] ")
+        try check(reserved != nil, "an album could get the name of the Delete album")
         let problem = await model.rename(album, to: "Self test renamed")
         try check(problem == nil, "renaming failed: \(problem ?? "")")
         try check(

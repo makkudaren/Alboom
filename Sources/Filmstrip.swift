@@ -7,8 +7,7 @@ struct Filmstrip: View {
     let count: Int
     let position: Int
     let photo: (Int) -> PHAsset
-    /// Items to mark with a check.
-    var isSorted: (PHAsset) -> Bool = { _ in false }
+    var mark: (PHAsset) -> PhotoMark = { _ in .plain }
     let onTap: (Int) -> Void
 
     private struct Frame: Identifiable {
@@ -75,23 +74,24 @@ struct Filmstrip: View {
     private func button(for frame: Frame) -> some View {
         let isCurrent = frame.index == position
         let size: CGFloat = isCurrent ? 46 : 36
+        let mark = self.mark(frame.photo)
         return Button {
             onTap(frame.index)
         } label: {
             Thumbnail(asset: frame.photo)
-                .opacity(isCurrent ? 1 : 0.4)
+                // Already dark enough when it's deleted.
+                .opacity(isCurrent || mark == .deleted ? 1 : 0.4)
+                .overlayPreferenceValue(CornerBrightnessKey.self) { brightness in
+                    MarkOverlay(
+                        mark: mark,
+                        brightness: brightness.map { $0 * (isCurrent ? 1 : 0.4) },
+                        isSmall: true)
+                }
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .overlay {
                     if isCurrent {
                         RoundedRectangle(cornerRadius: 4).stroke(Theme.accent, lineWidth: 2)
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if isSorted(frame.photo) {
-                        Tick()
-                            .scaleEffect(0.6, anchor: .bottomTrailing)
-                            .padding(2)
                     }
                 }
                 .padding(.horizontal, isCurrent ? 4 : 0)
@@ -101,6 +101,7 @@ struct Filmstrip: View {
         .buttonStyle(.plain)
         .accessibilityLabel(
             "\(frame.photo.mediaType == .video ? "Video" : "Photo") \(frame.index + 1)")
+        .accessibilityValue(mark.accessibilityText ?? "")
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }

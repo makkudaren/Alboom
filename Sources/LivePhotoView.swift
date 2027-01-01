@@ -12,22 +12,24 @@ struct LivePhotoPage: View {
     let label: String
     let isActive: Bool
     let fills: Bool
+    let isZoomed: Bool
     /// Tells the pager to stay still while the photo is held.
     let onHold: (Bool) -> Void
 
     @GestureState private var isHeld = false
 
     var body: some View {
-        PhotoView(asset: asset, fills: fills)
+        PhotoView(asset: asset, fills: fills, isZoomed: isZoomed)
             .overlay {
                 LivePhotoPlayer(
-                    asset: asset, isActive: isActive, isHeld: isHeld && isActive, fills: fills)
+                    asset: asset, isActive: isActive,
+                    isHeld: isHeld && isActive && !isZoomed, fills: fills)
                     .allowsHitTesting(false)
             }
             .overlay(alignment: .bottom) {
                 Label("Live", systemImage: "livephoto")
                     .mediaBadge()
-                    .opacity(isHeld ? 0 : 1)
+                    .opacity(isHeld || isZoomed ? 0 : 1)
                     .animation(.easeOut(duration: 0.15), value: isHeld)
             }
             .contentShape(Rectangle())

@@ -11,7 +11,7 @@ struct PhotoGrid: View {
     var selectedIDs: Set<String> = []
     /// Names the albums an item is in, to dim and label it. Nil leaves it as it is.
     var albumNames: (PHAsset) -> String? = { _ in nil }
-    var isInDeleteAlbum: (PHAsset) -> Bool = { _ in false }
+    var mark: (PHAsset) -> PhotoMark = { _ in .plain }
     let onTap: (Int) -> Void
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 4)
@@ -33,14 +33,21 @@ struct PhotoGrid: View {
         let asset = photo(index)
         let isSelected = selectedIDs.contains(asset.localIdentifier)
         let names = albumNames(asset)
+        let mark = self.mark(asset)
         return Button {
             onTap(index)
         } label: {
             Thumbnail(asset: asset, showsDuration: names == nil)
                 .overlay {
-                    if let names {
-                        albumMark(names, on: asset)
-                    }
+                    if names != nil && mark != .deleted { Color.black.opacity(0.35) }
+                }
+                .overlayPreferenceValue(CornerBrightnessKey.self) { brightness in
+                    MarkOverlay(
+                        mark: mark,
+                        brightness: brightness.map { $0 * (names == nil ? 1 : 0.65) })
+                }
+                .overlay {
+                    if let names, mark != .deleted { albumName(names, on: asset) }
                 }
                 .overlay {
                     if index == highlighted || isSelected {
@@ -65,15 +72,8 @@ struct PhotoGrid: View {
         return "\(label), in \(names)"
     }
 
-    private func albumMark(_ names: String, on asset: PHAsset) -> some View {
-        let isDeleted = isInDeleteAlbum(asset)
-        return Color.black.opacity(0.6)
-            .overlay(alignment: .topTrailing) {
-                Tick(
-                    systemImage: isDeleted ? "trash.fill" : "checkmark",
-                    color: isDeleted ? Theme.danger : Theme.accent)
-                    .padding(6)
-            }
+    private func albumName(_ names: String, on asset: PHAsset) -> some View {
+        Color.clear
             .overlay(alignment: .topLeading) {
                 if asset.mediaType == .video { DurationLabel(asset: asset) }
             }
@@ -93,6 +93,9 @@ struct AlbumCover: View {
 
     var body: some View {
         Thumbnail(asset: album.cover)
+            .overlay {
+                if album.isDeleteAlbum { MarkOverlay(mark: .deleted) }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay {
                 if isChecked {
@@ -107,9 +110,14 @@ struct AlbumCover: View {
 
 /// Full-screen browsing, with only the photo and previews of the ones around it.
 /// The photo grows out of its place in the grid and shrinks back into it, so show
-/// and hide this without the system's animation. Pulling the photo down closes it.
-/// Doesn't change anything.
+/// and hide this without the system's animation. Pulling the photo up or down
+/// closes it. The buttons at the top change which albums it's in.
 struct PhotoViewer: View {
+    private enum Sheet: String, Identifiable {
+        case info, albums
+        var id: String { rawValue }
+    }
+
     private struct Zoom {
         var scale: CGFloat = 1
         var offset = CGSize.zero
@@ -118,10 +126,10 @@ struct PhotoViewer: View {
         var opacity: Double = 1
     }
 
+    @ObservedObject var model: SorterModel
     let count: Int
     let photo: (Int) -> PHAsset
     @State var position: Int
-    let albumNames: (PHAsset) -> String?
     /// Where the photo is on screen in the grid. Nil only fades it in.
     var openedFrom: CGRect?
     /// Where a photo goes back to.
@@ -132,18 +140,32 @@ struct PhotoViewer: View {
     @State private var isOpen = false
     @State private var isClosing = false
     @State private var closingFrame: CGRect?
-    @State private var isShowingInfo = false
+    @State private var sheet: Sheet?
+    @State private var showsAlbums = false
+    /// Set when "New album" is picked in the sheet. An alert can't show under it.
+    @State private var wantsNewAlbum = false
+    @State private var isNamingAlbum = false
+    @State private var newAlbumTitle = ""
+    @State private var notice: SorterModel.Notice?
+    @State private var isZoomed = false
+    /// Hides everything but the photo.
+    @State private var hidesBars = false
     /// How far the photo is dragged from its place.
     @State private var pull = CGSize.zero
 
-    /// Goes to 1 as the photo is pulled down.
-    private var pullProgress: CGFloat { min(1, max(0, pull.height) / 300) }
-    private var barOpacity: Double { isOpen ? Double(1 - min(1, pullProgress * 3)) : 0 }
+    /// Goes to 1 as the photo is pulled up or down.
+    private var pullProgress: CGFloat { min(1, abs(pull.height) / 300) }
+    private var barOpacity: Double {
+        isOpen && !hidesBars ? Double(1 - min(1, pullProgress * 3)) : 0
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
                 .opacity(barOpacity)
+                .allowsHitTesting(!hidesBars)
+                // A zoomed photo goes underneath, and a pulled one over it.
+                .zIndex(isZoomed ? 2 : 0)
             GeometryReader { proxy in
                 let zoom = currentZoom(in: proxy.frame(in: .global))
                 pager
@@ -154,44 +176,173 @@ struct PhotoViewer: View {
                     .offset(zoom.offset)
                     .opacity(zoom.opacity)
             }
+            .overlay(alignment: .bottom) { noticeArea }
+            .overlay(alignment: .topTrailing) { albumMenu }
             .zIndex(1)
-            Filmstrip(count: count, position: position, photo: photo) { position = $0 }
+            Filmstrip(
+                count: count, position: position, photo: photo, mark: model.marker()
+            ) { position = $0 }
                 .padding(.vertical, 10)
+                .background(Theme.page.opacity(isZoomed ? 0.8 : 0).ignoresSafeArea())
                 .opacity(barOpacity)
+                .allowsHitTesting(!hidesBars)
+                .zIndex(isZoomed ? 2 : 0)
         }
         .background(
             Theme.page.opacity(isOpen ? Double(1 - 0.8 * pullProgress) : 0).ignoresSafeArea())
         .allowsHitTesting(isOpen)
         .modifier(ClearBackground())
-        .accessibilityAction(.escape) { close() }
+        .accessibilityAction(.escape) {
+            if showsAlbums { showAlbums(false) } else { close() }
+        }
+        .onChange(of: position) { _ in showAlbums(false) }
         .onAppear {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isOpen = true }
         }
-        .sheet(isPresented: $isShowingInfo) {
-            InfoView(
-                asset: photo(position),
-                albumNames: albumNames(photo(position)),
-                onClose: { isShowingInfo = false })
+        .sheet(item: $sheet, onDismiss: nameNewAlbum) { sheet in
+            sheetContent(sheet)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .alert("New album", isPresented: $isNamingAlbum) {
+            TextField("Album name", text: $newAlbumTitle)
+            Button("Cancel", role: .cancel) {}
+            Button("Create and add") { addToNewAlbum() }
+        } message: {
+            Text("This photo or video will be added to it.")
+        }
     }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: Sheet) -> some View {
+        let current = photo(position)
+        switch sheet {
+        case .info:
+            InfoView(
+                asset: current,
+                albumNames: model.albumNames(of: current),
+                onClose: { self.sheet = nil })
+        case .albums:
+            AlbumPicker(
+                albums: model.albums,
+                checkedIDs: Set(model.albums(of: current).map(\.id)),
+                onMove: { model.setAlbumOrder($0) },
+                onPick: { album in
+                    self.sheet = nil
+                    setMember(!model.isMember(current, of: album), of: album)
+                },
+                onNew: {
+                    wantsNewAlbum = true
+                    self.sheet = nil
+                },
+                onClose: { self.sheet = nil })
+        }
+    }
+
+    // MARK: - Albums
+
+    private var actions: some View {
+        let current = photo(position)
+        return PhotoActions(
+            albums: model.albums(of: current),
+            isDeleted: model.isDeleted(current),
+            isEnabled: !model.isWorking,
+            onInfo: {
+                showAlbums(false)
+                sheet = .info
+            },
+            onAlbums: { showAlbums(!showsAlbums) },
+            onDelete: {
+                showAlbums(false)
+                toggleDeleted()
+            })
+    }
+
+    /// Under the albums button. Tapping next to it closes it.
+    private var albumMenu: some View {
+        ZStack(alignment: .topTrailing) {
+            if showsAlbums {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { showAlbums(false) }
+                    .accessibilityHidden(true)
+                PhotoAlbumMenu(
+                    albums: model.albums(of: photo(position)),
+                    isEnabled: !model.isWorking,
+                    onRemove: { setMember(false, of: $0) },
+                    onAdd: {
+                        showAlbums(false)
+                        sheet = .albums
+                    })
+                    .padding(8)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func showAlbums(_ shows: Bool) {
+        withAnimation(.easeOut(duration: 0.15)) { showsAlbums = shows }
+    }
+
+    private var noticeArea: some View {
+        ZStack {
+            if let notice {
+                NoticeView(notice: notice) { self.notice = nil }
+            }
+        }
+        .padding(.horizontal, 16)
+        .animation(.easeOut(duration: 0.2), value: notice)
+    }
+
+    private func setMember(_ isMember: Bool, of album: Album) {
+        let current = photo(position)
+        change(saying: isMember ? "Added to \(album.title)" : "Removed from \(album.title)") {
+            await model.setMember(isMember, current, of: album)
+        }
+    }
+
+    private func toggleDeleted() {
+        let current = photo(position)
+        let isDeleted = model.isDeleted(current)
+        let title = Album.deleteTitle
+        change(saying: isDeleted ? "Taken out of \(title)" : "Moved to \(title)") {
+            await model.setDeleted(!isDeleted, current)
+        }
+    }
+
+    private func nameNewAlbum() {
+        guard wantsNewAlbum else { return }
+        wantsNewAlbum = false
+        newAlbumTitle = ""
+        isNamingAlbum = true
+    }
+
+    private func addToNewAlbum() {
+        let current = photo(position)
+        let title = newAlbumTitle
+        change(saying: "Added to \(title)") {
+            await model.add(current, toAlbumTitled: title)
+        }
+    }
+
+    /// Shows what went wrong, if anything did, and otherwise the message.
+    private func change(saying message: String, _ change: @escaping () async -> String?) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task {
+            let problem = await change()
+            notice = SorterModel.Notice(text: problem ?? message)
+        }
+    }
+
+    // MARK: - Photo
 
     private var header: some View {
         ScreenHeader(
-            title: "\((position + 1).formatted()) / \(count.formatted())",
+            title: photo(position).creationDate?
+                .formatted(date: .long, time: .omitted) ?? "No date",
             subtitle: details,
-            onClose: close,
-            actions: {
-                Button {
-                    isShowingInfo = true
-                } label: {
-                    Image(systemName: "info.circle")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Show details")
-            })
+            onBack: close,
+            actions: { actions })
     }
 
     private var pager: some View {
@@ -200,7 +351,8 @@ struct PhotoViewer: View {
             position: position,
             photo: photo,
             style: .slides,
-            isActive: isOpen && !isShowingInfo,
+            isDeleted: { model.isDeleted($0) },
+            isActive: isOpen && sheet == nil && !isNamingAlbum,
             onMove: { position = $0 },
             onPull: { distance in
                 // Brings its place in the grid into view before the grid shows.
@@ -213,12 +365,27 @@ struct PhotoViewer: View {
                 } else {
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { pull = .zero }
                 }
-            })
+            },
+            onZoom: { zoomed in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    isZoomed = zoomed
+                    hidesBars = zoomed
+                }
+            },
+            onTap: {
+                // Tapping a video plays it instead.
+                guard photo(position).mediaType != .video else { return }
+                withAnimation(.easeOut(duration: 0.2)) { hidesBars.toggle() }
+            },
+            coversScreen: hidesBars,
+            allowsZoom: !showsAlbums)
     }
 
     private func currentZoom(in area: CGRect) -> Zoom {
         if isOpen {
-            return Zoom(scale: 1 - 0.3 * pullProgress, offset: pull, visible: area.size)
+            // A zoomed photo also shows where the bars were.
+            let visible = CGSize(width: area.width, height: area.height + (isZoomed ? 800 : 0))
+            return Zoom(scale: 1 - 0.3 * pullProgress, offset: pull, visible: visible)
         }
         let gridFrame = isClosing ? closingFrame : openedFrom
         guard !reduceMotion, let gridFrame else {
@@ -239,6 +406,7 @@ struct PhotoViewer: View {
 
     private func close() {
         guard isOpen else { return }
+        showAlbums(false)
         closingFrame = closesInto(position)
         isClosing = true
         withAnimation(.easeOut(duration: 0.22)) { isOpen = false }
@@ -248,11 +416,21 @@ struct PhotoViewer: View {
         }
     }
 
+    /// The time and the albums it's in. The red line already shows that it's in the
+    /// Delete album.
     private var details: String {
         let current = photo(position)
-        let date = current.creationDate?.formatted(date: .long, time: .shortened) ?? "No date"
-        guard let names = albumNames(current) else { return date }
-        return "\(date) \u{00B7} \(names)"
+        var parts: [String] = []
+        if let date = current.creationDate {
+            parts.append(date.formatted(date: .omitted, time: .shortened))
+        }
+        let names = model.albums(of: current).map(\.title)
+        if !names.isEmpty {
+            parts.append(names.joined(separator: ", "))
+        } else if !model.isDeleted(current) {
+            parts.append("Not in an album")
+        }
+        return parts.joined(separator: " \u{00B7} ")
     }
 }
 
@@ -270,9 +448,8 @@ private struct ClearBackground: ViewModifier {
 
 /// A timeline that opens the tapped photo full screen.
 struct BrowsableTimeline: View {
+    @ObservedObject var model: SorterModel
     let timeline: PhotoTimeline
-    /// Shown with the date when an item is open.
-    let albumNames: (PHAsset) -> String?
     @AppStorage(PhotoLayout.storageKey) private var layout = PhotoLayout.days
     @State private var opened: Opened?
     @State private var grid = TimelineGridProxy()
@@ -280,22 +457,34 @@ struct BrowsableTimeline: View {
     private struct Opened: Identifiable {
         let id: Int
         let frame: CGRect?
+        /// Kept while the viewer is open. The grid's own list can get shorter when
+        /// something is deleted, and then positions no longer match.
+        let photos: PhotoList
     }
 
     var body: some View {
-        TimelineGrid(timeline: timeline, layout: layout, proxy: grid) { index in
+        TimelineGrid(
+            timeline: timeline, layout: layout, proxy: grid, mark: model.marker()
+        ) { index in
             let frame = grid.frame(ofPhoto: index)
-            withoutAnimation { opened = Opened(id: index, frame: frame) }
+            withoutAnimation { opened = Opened(id: index, frame: frame, photos: timeline.photos) }
         }
         .fullScreenCover(item: $opened) { opened in
             PhotoViewer(
-                count: timeline.photos.count,
-                photo: { timeline.photos.object(at: $0) },
+                model: model,
+                count: opened.photos.count,
+                photo: { opened.photos.object(at: $0) },
                 position: opened.id,
-                albumNames: albumNames,
                 openedFrom: opened.frame,
-                closesInto: { grid.reveal(photo: $0) },
+                closesInto: { reveal($0, of: opened.photos) },
                 onClose: { withoutAnimation { self.opened = nil } })
         }
+    }
+
+    /// Finds an open photo in the grid. Nil if it's no longer there.
+    private func reveal(_ position: Int, of photos: PhotoList) -> CGRect? {
+        if photos === timeline.photos { return grid.reveal(photo: position) }
+        return timeline.photos.index(of: photos.object(at: position))
+            .flatMap { grid.reveal(photo: $0) }
     }
 }

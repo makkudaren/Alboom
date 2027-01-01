@@ -8,14 +8,13 @@ struct DeleteAlbumView: View {
     let onPutBack: (Set<String>) -> Void
     let onClose: () -> Void
 
-    @Environment(\.openURL) private var openURL
     @State private var photos = PHFetchResult<PHAsset>()
     @State private var selectedIDs = Set<String>()
 
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(
-                title: "Delete album",
+                title: Album.deleteTitle,
                 subtitle: photos.count == 1 ? "1 item" : "\(photos.count.formatted()) items",
                 onClose: onClose)
             if photos.count == 0 {
@@ -32,7 +31,9 @@ struct DeleteAlbumView: View {
                 PhotoGrid(
                     count: photos.count,
                     photo: { photos.object(at: $0) },
-                    selectedIDs: selectedIDs
+                    selectedIDs: selectedIDs,
+                    // The ones to put back light up again.
+                    mark: { selectedIDs.contains($0.localIdentifier) ? .plain : .deleted }
                 ) { index in
                     toggle(photos.object(at: index).localIdentifier)
                 }
@@ -49,12 +50,12 @@ struct DeleteAlbumView: View {
     private var footer: some View {
         VStack(spacing: 12) {
             if selectedIDs.isEmpty {
-                Text("To delete these, open the \u{201C}Delete\u{201D} album in Photos, select them, tap the trash and choose Delete, not Remove from Album. To keep any, select them here.")
+                Text("To delete these, open the \u{201C}\(Album.deleteTitle)\u{201D} album in Photos, select them, tap the trash and choose Delete, not Remove from Album. To keep any, select them here.")
                     .font(.caption)
                     .foregroundColor(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 Button {
-                    if let url = URL(string: "photos-redirect://") { openURL(url) }
+                    PhotosApp.open()
                 } label: {
                     Text("Open Photos")
                         .frame(maxWidth: .infinity)

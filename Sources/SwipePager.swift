@@ -10,7 +10,8 @@ enum PagerStyle {
 }
 
 /// Shows photos one at a time. Swipe left for the next one and right to bring the
-/// previous one back. Swiping up and down is optional.
+/// previous one back. Swiping up and down is optional. Pinch or tap twice to zoom,
+/// and then drag to move around in the photo.
 struct SwipePager<EndPage: View>: View {
     let count: Int
     let position: Int
@@ -18,6 +19,9 @@ struct SwipePager<EndPage: View>: View {
     var style = PagerStyle.cards
     /// Names the albums a photo is in, for a label on it.
     var albumNames: (PHAsset) -> String? = { _ in nil }
+    /// Photos in the Delete album get a thin red line along the top, with a small
+    /// trash icon at its left end.
+    var isDeleted: (PHAsset) -> Bool = { _ in false }
     /// The photo flying to an album, if any.
     var filingID: String?
     /// How far across the screen that album is. Nil if it isn't on screen.
@@ -29,11 +33,20 @@ struct SwipePager<EndPage: View>: View {
     /// Returns whether the photo moved. If not, it slides back.
     var onSwipeUp: ((PHAsset) async -> Bool)?
     var onSwipeDown: (() async -> Void)?
-    /// Called with the distance while a photo is dragged down. Used instead of
-    /// `onSwipeDown` where the whole screen follows the finger.
+    /// Called with the distance while a photo is dragged up or down. Used instead of
+    /// `onSwipeUp` and `onSwipeDown` where the whole screen follows the finger.
     var onPull: ((CGSize) -> Void)?
-    /// Gets whether the photo was pulled far enough to let go of it.
+    /// Gets whether the photo was pulled far enough to let go of it. Also called
+    /// when it's pinched small.
     var onPullEnd: ((Bool) -> Void)?
+    /// Called with whether the photo is zoomed in, when that changes.
+    var onZoom: ((Bool) -> Void)?
+    /// Called for a single tap. Videos also play or pause then.
+    var onTap: (() -> Void)?
+    /// True when nothing else is on screen, so zooming works all over it.
+    var coversScreen = false
+    /// False while something on top of the photo takes the taps.
+    var allowsZoom = true
     /// Shown after the last photo. Nil stops at the last photo instead.
     var endPage: (() -> EndPage)?
 
@@ -43,6 +56,21 @@ struct SwipePager<EndPage: View>: View {
         let id: String
         let position: Int
         let photo: PHAsset?
+    }
+
+    private struct Pinch {
+        let id: String
+        let start: PhotoZoom
+        let anchor: CGPoint
+        var scale: CGFloat
+        var point: CGPoint
+    }
+
+    /// A drag of a zoomed photo.
+    private struct Pan {
+        let start: CGSize
+        /// Where the photo would be if it followed the finger everywhere.
+        var offset: CGSize
     }
 
     /// Where a card is in the stack.
@@ -78,12 +106,23 @@ struct SwipePager<EndPage: View>: View {
     @State private var isLeaving = false
     /// True while a Live Photo is held to play it.
     @State private var isHeld = false
+    @State private var zoom = PhotoZoom()
+    /// The photo that `zoom` applies to.
+    @State private var zoomedID: String?
+    @State private var pinch: Pinch?
+    @State private var pan: Pan?
+    /// Where a drag started that belongs to a pinch, so it doesn't swipe as well.
+    @State private var ignoredStart: CGPoint?
 
     private static var slideDuration: TimeInterval { 0.28 }
     private static var triggerDistance: CGFloat { 120 }
     private static var slideGap: CGFloat { 16 }
     private static var sideMargin: CGFloat { 12 }
     private static var bottomMargin: CGFloat { 16 }
+
+    private var currentID: String? {
+        position < count ? photo(position).localIdentifier : nil
+    }
 
     private var lastPosition: Int { endPage == nil ? count - 1 : count }
 
@@ -102,35 +141,55 @@ struct SwipePager<EndPage: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            ZStack {
-                ForEach(pages) { page in
-                    let spot = placement(of: page, in: proxy.size)
-                    pageView(page, at: spot)
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .scaleEffect(
-                            page.id == filingID ? 0.12 : 1,
-                            anchor: filingAnchor(in: proxy.frame(in: .global)))
-                        .opacity(page.id == filingID ? 0 : 1)
-                        .scaleEffect(spot.scale)
-                        .rotationEffect(.degrees(reduceMotion ? 0 : spot.degrees))
-                        .offset(x: spot.x, y: spot.y)
-                        .opacity(spot.opacity)
-                        // Earlier photos lie on top of later ones.
-                        .zIndex(-Double(page.position))
-                        .allowsHitTesting(page.position == position)
-                        .accessibilityHidden(page.position != position)
+            stack(in: proxy)
+                .overlay(alignment: .top) { hint }
+                .contentShape(Rectangle())
+                .background { zoomGestures(in: proxy.size) }
+                .gesture(drag(in: proxy.size))
+                .onChange(of: isDragging) { dragging in
+                    // The system can cancel a drag without calling onEnded. Waiting
+                    // a moment lets onEnded go first when it does run.
+                    guard !dragging else { return }
+                    Task {
+                        guard !isDragging else { return }
+                        ignoredStart = nil
+                        if axis != nil && !isLeaving { settle() }
+                    }
                 }
-            }
-            .overlay(alignment: .top) { hint }
-            .contentShape(Rectangle())
-            .gesture(drag(in: proxy.size))
-            .onChange(of: isDragging) { dragging in
-                // The system can cancel a drag without calling onEnded. Waiting
-                // a moment lets onEnded go first when it does run.
-                guard !dragging else { return }
-                Task {
-                    if axis != nil && !isLeaving && !isDragging { settle() }
+                .onChange(of: zoom.isZoomed) { onZoom?($0) }
+                .onChange(of: currentID) { _ in zoom = PhotoZoom() }
+                .onChange(of: isActive) { active in
+                    if !active { withAnimation(snapBack) { zoom = PhotoZoom() } }
                 }
+                .onDisappear {
+                    zoom = PhotoZoom()
+                    pinch = nil
+                    pan = nil
+                }
+        }
+    }
+
+    private func stack(in proxy: GeometryProxy) -> some View {
+        ZStack {
+            ForEach(pages) { page in
+                let spot = placement(of: page, in: proxy.size)
+                let pageZoom = page.id == zoomedID ? zoom : PhotoZoom()
+                pageView(page, at: spot)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .scaleEffect(pageZoom.scale)
+                    .offset(pageZoom.offset)
+                    .scaleEffect(
+                        page.id == filingID ? 0.12 : 1,
+                        anchor: filingAnchor(in: proxy.frame(in: .global)))
+                    .opacity(page.id == filingID ? 0 : 1)
+                    .scaleEffect(spot.scale)
+                    .rotationEffect(.degrees(reduceMotion ? 0 : spot.degrees))
+                    .offset(x: spot.x, y: spot.y)
+                    .opacity(spot.opacity)
+                    // Earlier photos lie on top of later ones.
+                    .zIndex(-Double(page.position))
+                    .allowsHitTesting(page.position == position)
+                    .accessibilityHidden(page.position != position)
             }
         }
     }
@@ -164,14 +223,20 @@ struct SwipePager<EndPage: View>: View {
     private func content(of page: Page) -> some View {
         if let asset = page.photo {
             let names = albumNames(asset)
+            let isZoomed = page.id == zoomedID && zoom.isZoomed
+            let isDeleted = self.isDeleted(asset)
             MediaPage(
                 asset: asset,
-                label: "\(page.position + 1) of \(count)" + (names.map { ", in \($0)" } ?? ""),
+                label: accessibilityText(at: page.position, names: names, isDeleted: isDeleted),
                 isActive: isActive && page.position == position,
                 fills: style == .cards,
+                isZoomed: isZoomed,
                 onHold: { isHeld = $0 })
                 .overlay(alignment: .topLeading) {
-                    if let names { albumLabel(names) }
+                    if let names, !isDeleted { albumLabel(names).opacity(isZoomed ? 0 : 1) }
+                }
+                .overlay {
+                    if isDeleted && !isZoomed { deletedMark(on: asset) }
                 }
                 .accessibilityAdjustableAction { direction in
                     switch direction {
@@ -190,6 +255,38 @@ struct SwipePager<EndPage: View>: View {
         } else if let endPage {
             endPage()
         }
+    }
+
+    private func accessibilityText(at index: Int, names: String?, isDeleted: Bool) -> String {
+        let text = "\(index + 1) of \(count)"
+        if let names { return "\(text), in \(names)" }
+        return isDeleted ? "\(text), in \(Album.deleteTitle)" : text
+    }
+
+    /// Along the photo's own top edge. Slides are larger than their photo.
+    private func deletedMark(on asset: PHAsset) -> some View {
+        GeometryReader { proxy in
+            let size = style == .cards ? proxy.size : asset.fittedSize(in: proxy.size)
+            ZStack(alignment: .topLeading) {
+                Theme.danger.frame(height: 3)
+                Image(systemName: "trash.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 28, height: 22)
+                    // Only the corner away from the edges is round.
+                    .background {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Theme.danger)
+                            .padding([.top, .leading], -6)
+                    }
+            }
+                .frame(width: size.width, height: 22, alignment: .topLeading)
+                .clipped()
+                .offset(
+                    x: (proxy.size.width - size.width) / 2,
+                    y: (proxy.size.height - size.height) / 2)
+        }
+        .allowsHitTesting(false)
     }
 
     private func albumLabel(_ names: String) -> some View {
@@ -294,7 +391,6 @@ struct SwipePager<EndPage: View>: View {
     /// Only counts the card that is current now. Once the next one has taken its
     /// place, the cards below are at rest again.
     private func leavingProgress(in size: CGSize) -> CGFloat {
-        let currentID = position < count ? photo(position).localIdentifier : nil
         if let filingID, filingID == currentID { return 1 }
         let lift = liftedID != nil && liftedID == currentID ? abs(dragY) / max(1, size.height) : 0
         return min(1, max(0, -dragX / max(1, size.width), lift))
@@ -303,10 +399,12 @@ struct SwipePager<EndPage: View>: View {
     // MARK: - Dragging
 
     private func drag(in size: CGSize) -> some Gesture {
-        // Global, because the pager itself moves while a photo is pulled down.
+        // Global, because the pager itself moves while a photo is pulled.
         DragGesture(minimumDistance: 10, coordinateSpace: .global)
             .updating($isDragging) { _, state, _ in state = true }
             .onChanged { value in
+                if pinch != nil || zoom.isZoomed { ignoredStart = value.startLocation }
+                guard value.startLocation != ignoredStart else { return }
                 guard !isLeaving, axis != nil || !isHeld else { return }
                 if axis == nil { axis = startingAxis(for: value.translation) }
                 switch axis {
@@ -323,14 +421,17 @@ struct SwipePager<EndPage: View>: View {
                 }
             }
             .onEnded { value in
-                guard !isLeaving else { return }
+                guard !isLeaving, value.startLocation != ignoredStart else { return }
                 switch axis {
                 case .horizontal:
                     endHorizontal(value.predictedEndTranslation.width, width: size.width)
                 case .vertical:
                     endVertical(value.predictedEndTranslation.height, height: size.height)
                 case .pull:
-                    onPullEnd?(value.predictedEndTranslation.height > Self.triggerDistance)
+                    // Flicking the photo back to its place doesn't count.
+                    let distance = value.predictedEndTranslation.height
+                    let isSameWay = (distance > 0) == (value.translation.height > 0)
+                    onPullEnd?(isSameWay && abs(distance) > Self.triggerDistance)
                 case nil:
                     break
                 }
@@ -340,7 +441,7 @@ struct SwipePager<EndPage: View>: View {
 
     private func startingAxis(for translation: CGSize) -> Axis {
         let isVertical = abs(translation.height) > abs(translation.width)
-        if isVertical, translation.height > 0, onPull != nil { return .pull }
+        if isVertical, onPull != nil { return .pull }
         guard isVertical, canChange, position < count,
               onSwipeUp != nil || onSwipeDown != nil
         else { return .horizontal }
@@ -381,6 +482,117 @@ struct SwipePager<EndPage: View>: View {
                 Task { await onSwipeDown() }
             }
             settle()
+        }
+    }
+
+    // MARK: - Zooming
+
+    private func zoomGestures(in size: CGSize) -> some View {
+        ZoomGestures(
+            isEnabled: isActive && allowsZoom && !isLeaving && filingID == nil && position < count,
+            isZoomed: zoom.isZoomed,
+            coversScreen: coversScreen,
+            onEvent: { handle($0, in: size) })
+            .accessibilityHidden(true)
+    }
+
+    private func zoomLimits(in size: CGSize) -> ZoomLimits {
+        guard style == .cards else {
+            return ZoomLimits(area: size, photo: photoSize(at: position, in: size))
+        }
+        // Cards are a little above the middle, because of the margin under them.
+        return ZoomLimits(
+            area: size,
+            photo: cardSize(at: position, uncovered: 1, in: size),
+            middle: -Self.bottomMargin / 2)
+    }
+
+    private func handle(_ event: ZoomGestures.Event, in size: CGSize) {
+        // Also ends a pinch or drag that was still going when the photo changed.
+        guard let currentID else {
+            pinch = nil
+            pan = nil
+            return
+        }
+        let limits = zoomLimits(in: size)
+        switch event {
+        case .pinchBegan(let point):
+            guard !isLeaving else { return }
+            if axis != nil { settle() }
+            pan = nil
+            zoomedID = currentID
+            pinch = Pinch(
+                id: currentID, start: zoom, anchor: point, scale: zoom.scale, point: point)
+
+        case .pinchChanged(let scale, let point):
+            guard var pinch, pinch.id == currentID else { return }
+            pinch.scale = pinch.start.scale * scale
+            pinch.point = point
+            self.pinch = pinch
+            zoom = pinch.start.scaled(
+                to: limits.stretched(pinch.scale), from: pinch.anchor, to: point)
+
+        case .pinchEnded:
+            guard let pinch else { return }
+            self.pinch = nil
+            guard pinch.id == currentID else { return }
+            let end = pinch.start.scaled(
+                to: limits.clamped(pinch.scale), from: pinch.anchor, to: pinch.point)
+            withAnimation(snapBack) { zoom = limits.settled(end) }
+            if !pinch.start.isZoomed && pinch.scale < 0.7 { onPullEnd?(true) }
+
+        case .dragged(let distance):
+            guard pinch == nil, zoom.isZoomed else { return }
+            var pan = self.pan ?? Pan(start: zoom.offset, offset: zoom.offset)
+            pan.offset.width += distance.x
+            pan.offset.height += distance.y
+            self.pan = pan
+            zoom.offset = limits.stretched(pan.offset, at: zoom.scale)
+
+        case .dragEnded(let velocity):
+            guard let pan else { return }
+            self.pan = nil
+            guard pinch == nil, zoom.isZoomed else { return }
+            endPan(pan, velocity: velocity, limits: limits)
+
+        case .tapped:
+            onTap?()
+
+        case .doubleTapped(let point):
+            guard pinch == nil, axis == nil, !isLeaving else { return }
+            zoomedID = currentID
+            let target = zoom.isZoomed
+                ? PhotoZoom()
+                : limits.settled(PhotoZoom().scaled(
+                    to: limits.doubleTapScale, from: point, to: point))
+            withAnimation(snapBack) { zoom = target }
+        }
+    }
+
+    /// Lets a zoomed photo glide on. Dragging on from its side goes to the next or
+    /// previous one.
+    private func endPan(_ pan: Pan, velocity: CGPoint, limits: ZoomLimits) {
+        let reach = limits.reach(at: zoom.scale).width
+        let moved = CGSize(
+            width: pan.offset.width - pan.start.width,
+            height: pan.offset.height - pan.start.height)
+        if abs(moved.width) > abs(moved.height) {
+            var target = position
+            if pan.start.width <= 1 - reach && pan.offset.width < -reach - 80 { target += 1 }
+            if pan.start.width >= reach - 1 && pan.offset.width > reach + 80 { target -= 1 }
+            if target != position && (0...lastPosition).contains(target) {
+                withAnimation(slide) {
+                    zoom = PhotoZoom()
+                    onMove(target)
+                }
+                return
+            }
+        }
+        var end = zoom
+        end.offset.width += velocity.x * 0.2
+        end.offset.height += velocity.y * 0.2
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.35)) {
+            zoom = limits.settled(end)
         }
     }
 

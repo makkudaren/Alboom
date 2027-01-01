@@ -1,12 +1,49 @@
 import Photos
 
+/// The result of a fetch, with some items left out if needed. Only keeps positions,
+/// so a large library isn't copied.
+final class PhotoList {
+    /// Whether timelines show what's in the Delete album. Kept on the device.
+    static let showsDeletedKey = "showsDeleted"
+
+    private let result: PHFetchResult<PHAsset>
+    /// The positions to show, in order. Nil shows everything.
+    private let shown: [Int]?
+
+    init(_ result: PHFetchResult<PHAsset> = PHFetchResult(), hiding hiddenIDs: Set<String> = []) {
+        self.result = result
+        guard !hiddenIDs.isEmpty else {
+            shown = nil
+            return
+        }
+        var positions: [Int] = []
+        result.enumerateObjects { photo, index, _ in
+            if !hiddenIDs.contains(photo.localIdentifier) { positions.append(index) }
+        }
+        shown = positions
+    }
+
+    var count: Int { shown?.count ?? result.count }
+
+    func object(at index: Int) -> PHAsset {
+        result.object(at: shown?[index] ?? index)
+    }
+
+    func index(of photo: PHAsset) -> Int? {
+        let position = result.index(of: photo)
+        guard position != NSNotFound else { return nil }
+        guard let shown else { return position }
+        return shown.firstIndex(of: position)
+    }
+}
+
 /// Photos sorted by date, newest first, and split into days.
 struct PhotoTimeline {
-    let photos: PHFetchResult<PHAsset>
+    let photos: PhotoList
     let days: [PhotoDay]
 
     /// Takes a moment for a large library, so call it in the background.
-    init(_ photos: PHFetchResult<PHAsset> = PHFetchResult()) {
+    init(_ photos: PhotoList = PhotoList()) {
         self.photos = photos
         days = PhotoDay.split(photos)
     }
@@ -27,14 +64,14 @@ struct PhotoDay: Identifiable {
     }
 
     /// Splits photos into days. They have to be sorted by date, newest first.
-    static func split(_ photos: PHFetchResult<PHAsset>) -> [PhotoDay] {
+    static func split(_ photos: PhotoList) -> [PhotoDay] {
         let calendar = Calendar.current
         var starts: [(index: Int, date: Date?)] = []
         var day: DateInterval?
-        photos.enumerateObjects { photo, index, _ in
-            let date = photo.creationDate
+        for index in 0..<photos.count {
+            let date = photos.object(at: index).creationDate
             let isSameDay = date.map { day?.contains($0) == true } ?? (day == nil)
-            if index > 0 && isSameDay { return }
+            if index > 0 && isSameDay { continue }
             day = date.flatMap { calendar.dateInterval(of: .day, for: $0) }
             starts.append((index, date))
         }

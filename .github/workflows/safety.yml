@@ -59,23 +59,16 @@ jobs:
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
 
-      # New simulators only have photos, so record a short video to add.
+      # New simulators only have photos. Adding can fail just after starting up.
       - name: Add a sample video
-        timeout-minutes: 2
-        continue-on-error: true
+        timeout-minutes: 3
         run: |
-          xcrun simctl io "$UDID" recordVideo --codec=h264 --force build/sample.mp4 &
-          RECORDER=$!
-          sleep 5
-          kill -INT "$RECORDER" || true
-          # Don't wait forever for a recorder that won't stop.
-          for _ in $(seq 20); do
-            kill -0 "$RECORDER" 2>/dev/null || break
-            sleep 1
+          for _ in 1 2 3; do
+            if xcrun simctl addmedia "$UDID" .github/sample.mp4; then exit 0; fi
+            sleep 10
           done
-          kill -KILL "$RECORDER" 2>/dev/null || true
-          xcrun simctl addmedia "$UDID" build/sample.mp4 \
-            || echo "::warning::No sample video, so videos weren't tested."
+          echo "::error::The sample video couldn't be added to the simulator."
+          exit 1
 
       - name: Check that sorting leaves the files unchanged
         timeout-minutes: 5
@@ -101,5 +94,9 @@ jobs:
           if ! grep -q "SELF-TEST PASSED" self-test.log; then
             REASON=$(grep "SELF-TEST FAILED" self-test.log | head -1 | tr -d '\r' || true)
             echo "::error::${REASON:-The self-test stopped without a result.}"
+            exit 1
+          fi
+          if ! grep -qE "Library: [0-9]+ items, [1-9][0-9]* videos" self-test.log; then
+            echo "::error::The test passed, but there was no video to test with."
             exit 1
           fi
