@@ -52,6 +52,7 @@ jobs:
               Sources/*.swift \
               -o "$APP/AlbumSorter"
             cp Info.plist "$APP/Info.plist"
+            cp Icon/*.png "$APP/"
             printf 'APPL????' > "$APP/PkgInfo"
             plutil -lint "$APP/Info.plist"
             (cd build/device && zip -qr ../../AlbumSorter.ipa Payload)
@@ -67,6 +68,7 @@ jobs:
               Sources/*.swift \
               -o "$APP/AlbumSorter"
             cp Info.plist "$APP/Info.plist"
+            cp Icon/*.png "$APP/"
             plutil -replace CFBundleSupportedPlatforms -json '["iPhoneSimulator"]' "$APP/Info.plist"
             codesign --force --sign - "$APP"
             # Zipped here because artifact uploads drop the executable permission.

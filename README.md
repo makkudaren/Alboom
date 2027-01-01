@@ -66,6 +66,11 @@ Two checks protect the photo library:
 
 Nothing tests the UI, so try it in Appetize after changing it.
 
+## Icon
+
+`Icon/icon.svg` is the original. The PNG files next to it are what the iPhone uses,
+at 120 and 180 pixels, so export both again after changing it.
+
 ## Code
 
 - `PhotoStore.swift` does all reading from and writing to the photo library.

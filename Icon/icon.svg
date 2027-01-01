@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="back" x2="0" y2="1"><stop stop-color="#35adff"/><stop offset="1" stop-color="#0675d6"/></linearGradient>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#bfe3ff"/><stop offset="1" stop-color="#e9f6ff"/></linearGradient>
+    <clipPath id="picture"><rect x="296" y="248" width="432" height="436" rx="28"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#back)"/>
+  <!-- The photos underneath -->
+  <rect x="250" y="222" width="524" height="620" rx="64" fill="#fff" opacity=".28" transform="rotate(-15 512 800)"/>
+  <rect x="250" y="210" width="524" height="620" rx="64" fill="#fff" opacity=".5" transform="rotate(-4 512 800)"/>
+  <!-- The photo being swiped -->
+  <g transform="rotate(8 512 800)">
+    <rect x="250" y="220" width="524" height="620" rx="64" fill="#00396e" opacity=".22"/>
+    <rect x="250" y="200" width="524" height="620" rx="64" fill="#fff"/>
+    <g clip-path="url(#picture)">
+      <rect x="296" y="248" width="432" height="436" fill="url(#sky)"/>
+      <circle cx="610" cy="370" r="54" fill="#ffc21a"/>
+      <path d="M280 690V560L410 430Q436 406 462 430L720 690Z" fill="#0d99ff"/>
+      <path d="M470 690L600 548Q626 522 652 548L760 660V690Z" fill="#0764b8"/>
+    </g>
+  </g>
+</svg>

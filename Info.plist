@@ -8,6 +8,16 @@
 	<string>Album Sorter</string>
 	<key>CFBundleExecutable</key>
 	<string>AlbumSorter</string>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon60x60</string>
+			</array>
+		</dict>
+	</dict>
 	<key>CFBundleIdentifier</key>
 	<string>com.personal.albumsorter</string>
 	<key>CFBundleInfoDictionaryVersion</key>

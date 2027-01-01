@@ -9,6 +9,7 @@ screenshots/
 *.jpeg
 *.heic
 *.png
+!Icon/*.png
 *.mov
 
 # System files
