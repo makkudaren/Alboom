@@ -305,7 +305,7 @@ h2, h3 { font-size: 13px; font-weight: 600; }
 .grid { position: relative; }
 .cell { position: absolute; top: 0; left: 0; }
 .cell .thumb { height: 100%; border-radius: 0; }
-.cell.outlined::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--accent); }
+.cell.outlined::after { content: ""; position: absolute; inset: 0; border: 1.5px solid var(--accent); }
 .tick { position: absolute; right: 8px; bottom: 8px; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent); }
 .tick .icon { width: 13px; height: 13px; stroke-width: 3; }
 .albums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 12px; padding: 16px; }

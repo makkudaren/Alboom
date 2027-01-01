@@ -124,7 +124,11 @@ struct LibraryView: View {
             subtitle: selection == nil ? subtitle : PhotoSelection.hint,
             actions: {
                 if selection != nil {
-                    CancelButton { selection = nil }
+                    HStack(spacing: 16) {
+                        SelectAllButton(
+                            photos: contents?.timeline.photos, selection: $selection)
+                        CancelButton { selection = nil }
+                    }
                 } else {
                     HStack(spacing: 0) {
                         LayoutButton()
@@ -376,6 +380,12 @@ private struct AlbumPage: View {
                 }
                 .lineLimit(1)
                 .accessibilityElement(children: .combine)
+            }
+            // In place of the back button.
+            ToolbarItem(placement: .navigationBarLeading) {
+                if selection != nil {
+                    SelectAllButton(photos: timeline?.photos, selection: $selection)
+                }
             }
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if selection != nil {

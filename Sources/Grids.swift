@@ -40,7 +40,7 @@ struct PhotoGrid: View {
                 }
                 .overlay {
                     if index == highlighted || isSelected {
-                        Rectangle().strokeBorder(Theme.accent, lineWidth: 3)
+                        Rectangle().strokeBorder(Theme.accent, lineWidth: 1.5)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {

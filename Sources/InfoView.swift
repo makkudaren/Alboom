@@ -109,14 +109,14 @@ struct InfoView: View {
         downloaded = nil
         sharing = Task { @MainActor in
             do {
-                let file = try await PhotoShare.copy(of: asset) { progress in
+                let files = try await PhotoShare.copies(of: [asset]) { progress in
                     Task { @MainActor in downloaded = progress }
                 }
-                PhotoShare.present(file)
+                PhotoShare.present(files)
             } catch is CancellationError {
                 // The details were closed.
             } catch {
-                shareProblem = "This couldn't be shared. Check your connection and free storage, then try again."
+                shareProblem = PhotoShare.problem
             }
             sharing = nil
         }

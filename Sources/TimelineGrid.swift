@@ -138,8 +138,9 @@ final class TimelineGridView: UIView {
         selectPan.addTarget(self, action: #selector(dragSelection))
         selectPan.maximumNumberOfTouches = 1
         selectPan.isEnabled = false
+        selectPan.delegate = self
         addGestureRecognizer(selectPan)
-        // Dragging sideways selects, and dragging up or down still scrolls.
+        // Scrolling only waits until it's clear that the drag isn't a sideways one.
         collection.panGestureRecognizer.require(toFail: selectPan)
     }
 
@@ -283,10 +284,13 @@ final class TimelineGridView: UIView {
 
     // MARK: - Selecting
 
+    /// Only a clearly sideways drag selects. A thumb moves in a curve, so a swipe to
+    /// scroll often starts a little sideways. Anything in between scrolls.
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         guard gesture === selectPan else { return super.gestureRecognizerShouldBegin(gesture) }
-        let velocity = selectPan.velocity(in: self)
-        return abs(velocity.x) > abs(velocity.y)
+        let moved = selectPan.translation(in: self)
+        let direction = moved == .zero ? selectPan.velocity(in: self) : moved
+        return abs(direction.x) > 2 * abs(direction.y)
     }
 
     @objc private func dragSelection() {
@@ -456,6 +460,15 @@ final class TimelineGridView: UIView {
         default:
             break
         }
+    }
+}
+
+extension TimelineGridView: UIGestureRecognizerDelegate {
+    /// While the grid is still gliding, the next swipe always scrolls on.
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
+    ) -> Bool {
+        gestureRecognizer !== selectPan || !collection.isDecelerating
     }
 }
 
@@ -660,7 +673,7 @@ private final class ThumbnailCell: UICollectionViewCell {
 
     func show(isSelected: Bool) {
         tick.alpha = isSelected ? 1 : 0
-        contentView.layer.borderWidth = isSelected ? 3 : 0
+        contentView.layer.borderWidth = isSelected ? 1.5 : 0
         accessibilityTraits = isSelected ? [.button, .selected] : .button
     }
 

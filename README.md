@@ -45,9 +45,9 @@ with any edits, including details such as the location. A Live Photo is sent as 
 photo.
 
 To change many items at once, open the menu with the three dots in the Photos tab or
-an album and choose Select. Tap items or drag across them, and then add them to an
-album, take them out of this one, or move them to "[DELETE]". That album shows what
-you put in it last first.
+an album and choose Select. Tap items or drag sideways across them (dragging up or down
+scrolls as usual), or use "Select all". Then add them to an album, take them out of this one, share them, or
+move them to "[DELETE]". That album shows what you put in it last first.
 
 To combine albums, open the menu with the three dots in the Albums tab, choose Select
 and tap two or more. Everything goes into one of them or into a new album, and the

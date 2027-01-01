@@ -427,11 +427,15 @@ enum SelfTest {
     /// What's shared has to be the same as the file in the library.
     private static func shareCopies() async throws {
         let items = PhotoStore.allItems()
+        var shared: [PHAsset] = []
         for type in [PHAssetMediaType.image, PHAssetMediaType.video] {
             guard let index = (0..<items.count).first(where: { items.object(at: $0).mediaType == type })
             else { continue }
-            let item = items.object(at: index)
-            let file = try await PhotoShare.copy(of: item)
+            shared.append(items.object(at: index))
+        }
+        let files = try await PhotoShare.copies(of: shared)
+        try check(files.count == shared.count, "not everything was copied to share")
+        for (item, file) in zip(shared, files) {
             let copy = SHA256.hash(data: try Data(contentsOf: file))
                 .map { String(format: "%02x", $0) }.joined()
             var originals: [String] = []
@@ -439,7 +443,9 @@ enum SelfTest {
                 originals.append(try await sha256(of: resource))
             }
             try check(originals.contains(copy), "the copy to share is different")
-            PhotoShare.removeCopies()
+        }
+        PhotoShare.removeCopies()
+        for file in files {
             try check(
                 !FileManager.default.fileExists(atPath: file.path), "the shared copy is still there")
         }

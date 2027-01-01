@@ -443,15 +443,17 @@ const columnsOf = (name) => (isTimeline(name) && !isByDay(name) ? 3 : 4);
 // Selection.swift
 const selectButton = (count) => `<button data-act="select" ${count ? '' : 'disabled'}>Select</button>`;
 const pickedTitle = () => (state.picked.size ? `${num(state.picked.size)} selected` : 'Select items');
-const PICK_HINT = 'Tap items, or drag across them';
+const PICK_HINT = 'Tap items, or drag sideways';
 const cancelButton = '<button class="link" data-act="stopSelecting">Cancel</button>';
+const shownToPick = () => gridItems(state.tab === 'albums' ? 'album' : 'library');
+const selectAllButton = () => `<button class="link" data-act="selectAll">${state.picked.size >= shownToPick().length ? 'Deselect all' : 'Select all'}</button>`;
 const pickedItems = () => [...state.picked].map((id) => state.byID.get(id));
 function selectionBar() {
   if (!state.picked) return '';
   const album = state.tab === 'albums' ? state.albums.find((a) => a.id === state.albumID) : null;
   const button = (act, name, title, extra = '') => `<button data-act="${act}" class="${extra}" ${state.picked.size ? '' : 'disabled'}>${icon(name)}${title}</button>`;
   const putsBack = (album && isDeleteAlbum(album)) || (state.picked.size && pickedItems().every(isDeleted));
-  return `<div class="selection-bar">${button('picker', 'folder', 'Add to album')}${album && !isDeleteAlbum(album) ? button('removePicked', 'x', 'Remove from album') : ''}${putsBack ? button('restorePicked', 'undo', 'Put back') : button('deletePicked', 'trash', 'Delete', 'danger')}</div>`;
+  return `<div class="selection-bar">${button('picker', 'folder', 'Add to album')}${album && !isDeleteAlbum(album) ? button('removePicked', 'x', 'Take out') : ''}${button('sharePicked', 'share', 'Share')}${putsBack ? button('restorePicked', 'undo', 'Put back') : button('deletePicked', 'trash', 'Delete', 'danger')}</div>`;
 }
 function changePicked(title, isMember, result) {
   const count = items(state.picked.size);
@@ -613,7 +615,8 @@ function mountPicking(element, list) {
     if (!drag.before) {
       const [dx, dy] = [Math.abs(event.clientX - drag.x), Math.abs(event.clientY - drag.y)];
       if (Math.hypot(dx, dy) < 10) return;
-      if (dy > dx) { drag = null; return; }
+      // A swipe to scroll often starts a little sideways, so only a clear one selects.
+      if (dx <= 2 * dy) { drag = null; return; }
       drag.before = new Set(state.picked);
       element.setPointerCapture(event.pointerId);
     }
@@ -827,7 +830,7 @@ function photosScreen() {
     favorites: 'Pull a photo or video down while sorting to make it a favorite.',
   };
   const count = gridItems('library').length;
-  return (state.picked ? header(pickedTitle(), PICK_HINT, '', cancelButton)
+  return (state.picked ? header(pickedTitle(), PICK_HINT, '', selectAllButton() + cancelButton)
     : header('Photos', items(count), '', layoutButton() + moreMenu(selectButton(count) + showDeletedToggle())))
     + `<div class="segments-wrap" ${state.picked ? 'inert' : ''}>${segments('filter', { timeline: 'Timeline', videos: 'Videos', favorites: 'Favorites' }, state.filter)}</div>`
     + (count ? gridSlot('library') : `<p class="center quiet">${empty[state.filter]}</p>`) + selectionBar();
@@ -838,7 +841,7 @@ function albumsScreen() {
   if (album) {
     const count = gridItems('album').length;
     return `<div class="page-in ${state.isOpening ? 'opening' : ''}">
-      <header class="header titled">${state.picked ? '<span></span>' : `<button class="home" data-act="back" aria-label="Back to albums">${icon('left')}Albums</button>`}
+      <header class="header titled">${state.picked ? `<span>${selectAllButton()}</span>` : `<button class="home" data-act="back" aria-label="Back to albums">${icon('left')}Albums</button>`}
         <div><h2>${state.picked ? pickedTitle() : esc(album.title)}</h2><p>${state.picked ? PICK_HINT : items(count)}</p></div>
         <span class="tools">${state.picked ? cancelButton : (count && !isDeleteAlbum(album) ? layoutButton() : '') + moreMenu(`${selectButton(count)}${isDeleteAlbum(album) ? '' : showDeletedToggle()}<p>In Photos, look for \u201c${esc(album.title)}\u201d under Albums</p><button data-act="openPhotos">Open Photos</button><button data-act="rename" ${isDeleteAlbum(album) ? 'disabled' : ''}>Rename</button>`)}</span></header>
       ${count ? gridSlot('album') : `<p class="center quiet">${album.items.length ? 'Nothing to show. Deleted items are hidden.' : 'This album is empty. Add to it from the Organize tab.'}</p>`}${selectionBar()}</div>`;
@@ -1645,6 +1648,10 @@ const actions = {
   undoCombine: undoCombination,
   forgetCombine() { state.combination = null; },
   select() { state.picked = new Set(); },
+  selectAll() {
+    const list = shownToPick();
+    state.picked = new Set(state.picked.size >= list.length ? [] : list.map((item) => item.id));
+  },
   stopSelecting() { state.picked = null; },
   deletePicked() { changePicked(DELETE, true, `moved to ${DELETE}`); },
   restorePicked() { changePicked(DELETE, false, `taken out of ${DELETE}`); },
@@ -1698,6 +1705,7 @@ const actions = {
   },
   allow() { state.phase = 'ready'; },
   reload() { toast('Nothing new yet'); },
+  sharePicked() { state.picked = null; toast('The real app opens the share sheet here'); },
   share() { toast('The real app opens the share sheet here'); },
   openPhotos() { toast('The real app opens Photos here'); },
   putBack() { putBack(state.selected); state.sheet = null; },
