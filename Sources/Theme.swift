@@ -60,6 +60,13 @@ struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
+/// For a card that is a button as a whole.
+struct CardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.gives(when: configuration.isPressed)
+    }
+}
+
 struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -158,11 +165,12 @@ struct CompactSwitch: View {
 struct ProgressBar: View {
     let fraction: Double
     var height: CGFloat = 6
+    var track = Theme.hairline
 
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Capsule().fill(Theme.hairline)
+                Capsule().fill(track)
                 Capsule().fill(Theme.accent)
                     .frame(width: proxy.size.width * min(1, max(0, fraction)))
                     .animation(.easeOut(duration: 0.25), value: fraction)

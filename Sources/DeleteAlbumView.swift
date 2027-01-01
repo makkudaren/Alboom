@@ -8,7 +8,8 @@ struct DeleteAlbumView: View {
     let onPutBack: (Set<String>) -> Void
     let onClose: () -> Void
 
-    @State private var photos = PHFetchResult<PHAsset>()
+    /// What was added last comes first.
+    @State private var photos = PhotoList()
     @State private var selectedIDs = Set<String>()
 
     var body: some View {
@@ -41,7 +42,7 @@ struct DeleteAlbumView: View {
         .frame(maxWidth: .infinity)
         .background(Theme.page.ignoresSafeArea())
         .onAppear {
-            if let albumID { photos = PhotoStore.items(inAlbum: albumID) }
+            if let albumID { photos = PhotoStore.newestAdded(inAlbum: albumID) }
         }
     }
 

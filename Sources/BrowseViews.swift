@@ -29,6 +29,17 @@ private struct ShowDeletedToggle: View {
     }
 }
 
+/// Stops selecting.
+private struct CancelButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Cancel", action: action)
+            .font(.subheadline.weight(.medium))
+            .frame(minWidth: 44, minHeight: 44)
+    }
+}
+
 /// The three dots that open a menu.
 private struct MoreMenu<Items: View>: View {
     @ViewBuilder let items: () -> Items
@@ -49,48 +60,46 @@ struct LibraryView: View {
         case timeline = "Timeline"
         case videos = "Videos"
         case favorites = "Favorites"
+
+        func fetch() -> PHFetchResult<PHAsset> {
+            switch self {
+            case .timeline: return PhotoStore.allItems()
+            case .videos: return PhotoStore.videos()
+            case .favorites: return PhotoStore.favorites()
+            }
+        }
     }
 
     private struct Contents {
         let filter: Filter
+        let version: String
+        let hiddenIDs: Set<String>
         let timeline: PhotoTimeline
-
-        init(_ filter: Filter, hiding hiddenIDs: Set<String>) {
-            self.filter = filter
-            let result: PHFetchResult<PHAsset>
-            switch filter {
-            case .timeline: result = PhotoStore.allItems()
-            case .videos: result = PhotoStore.videos()
-            case .favorites: result = PhotoStore.favorites()
-            }
-            timeline = PhotoTimeline(PhotoList(result, hiding: hiddenIDs))
-        }
     }
 
     @ObservedObject var model: SorterModel
     @AppStorage(PhotoList.showsDeletedKey) private var showsDeleted = true
     @State private var filter = Filter.timeline
+    @State private var selection: PhotoSelection?
     /// What's on screen. Nil until the first load is done.
     @State private var contents: Contents?
+    @State private var cache = PhotoIndexCache()
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(title: "Photos", subtitle: subtitle, actions: {
-                HStack(spacing: 0) {
-                    LayoutButton()
-                    MoreMenu { ShowDeletedToggle() }
-                }
-            })
+            header
             Picker("Show", selection: $filter) {
                 ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
             }
             .pickerStyle(.segmented)
+            .disabled(selection != nil)
             .padding(12)
 
             // Layered, so one grid can fade into the other.
             ZStack {
                 if let contents, contents.timeline.photos.count > 0 {
-                    BrowsableTimeline(model: model, timeline: contents.timeline)
+                    BrowsableTimeline(
+                        model: model, timeline: contents.timeline, selection: $selection)
                         .id(contents.filter)
                         .transition(.opacity)
                 } else if contents != nil {
@@ -109,12 +118,37 @@ struct LibraryView: View {
         .task(id: loadID) { await load() }
     }
 
+    private var header: some View {
+        ScreenHeader(
+            title: selection?.title ?? "Photos",
+            subtitle: selection == nil ? subtitle : PhotoSelection.hint,
+            actions: {
+                if selection != nil {
+                    CancelButton { selection = nil }
+                } else {
+                    HStack(spacing: 0) {
+                        LayoutButton()
+                        MoreMenu {
+                            SelectButton(
+                                selection: $selection,
+                                isEnabled: (contents?.timeline.photos.count ?? 0) > 0)
+                            ShowDeletedToggle()
+                        }
+                    }
+                }
+            })
+    }
+
     /// Loads again when the filter or the library changes. Deleting something only
     /// matters here when it has to disappear.
     private var loadID: String {
         let deleted = showsDeleted ? "shown" : "\(model.deleteCount) hidden"
-        let favorites = filter == .favorites ? model.favoriteSaveCount : 0
-        return "\(filter.rawValue) \(model.loadCount) \(favorites) \(deleted)"
+        return "\(filter.rawValue) \(version) \(deleted)"
+    }
+
+    /// Changes when the library has to be gone through again.
+    private var version: String {
+        "\(model.loadCount) \(filter == .favorites ? model.favoriteSaveCount : 0)"
     }
 
     private var subtitle: String {
@@ -122,15 +156,20 @@ struct LibraryView: View {
         return count == 1 ? "1 item" : "\(count.formatted()) items"
     }
 
-    /// Splitting a large library into days takes a moment, so it's done in the
-    /// background while the previous grid stays on screen.
+    /// Going through a large library takes a moment, so it's done in the background while
+    /// the previous grid stays on screen. Hiding something afterwards is immediate.
     private func load() async {
         let filter = self.filter
-        let hiddenIDs = showsDeleted ? [] : model.deletedIDs
-        let loaded = await Task.detached(priority: .userInitiated) {
-            Contents(filter, hiding: hiddenIDs)
-        }.value
+        let version = self.version
+        let index = await cache.index(of: filter.rawValue, version: version) { filter.fetch() }
         if Task.isCancelled { return }
+        let hiddenIDs = showsDeleted ? [] : model.deletedIDs
+        // Coming back to this tab shouldn't draw everything again.
+        if let contents, contents.filter == filter, contents.version == version,
+           contents.hiddenIDs == hiddenIDs { return }
+        let loaded = Contents(
+            filter: filter, version: version, hiddenIDs: hiddenIDs,
+            timeline: index.timeline(hiding: hiddenIDs))
         withAnimation(.easeOut(duration: 0.2)) { contents = loaded }
     }
 
@@ -153,6 +192,13 @@ struct AlbumsView: View {
     @State private var path: [String] = []
     @State private var isNamingAlbum = false
     @State private var newAlbumTitle = ""
+    /// The albums picked to combine. Nil while not selecting.
+    @State private var selectedIDs: Set<String>?
+    @State private var showsCombine = false
+
+    private var selectedAlbums: [Album] {
+        model.albums.filter { selectedIDs?.contains($0.id) == true }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -171,9 +217,21 @@ struct AlbumsView: View {
                 Task { await model.createAlbum(titled: title) }
             }
         }
+        .sheet(isPresented: $showsCombine) {
+            CombineView(model: model, albums: selectedAlbums) { isDone in
+                showsCombine = false
+                if isDone { selectedIDs = nil }
+            }
+        }
+    }
+
+    private var title: String {
+        guard let count = selectedIDs?.count else { return "Albums" }
+        return count == 0 ? "Select albums" : "\(count.formatted()) selected"
     }
 
     private var subtitle: String {
+        if selectedIDs != nil { return "Tap the albums to combine" }
         let count = model.albumsWithDelete.count
         guard count > 1 else { return count == 1 ? "1 album" : "0 albums" }
         return "\(count.formatted()) albums \u{00B7} Hold and drag to reorder"
@@ -181,9 +239,19 @@ struct AlbumsView: View {
 
     private var albumList: some View {
         VStack(spacing: 0) {
-            ScreenHeader(
-                title: "Albums",
-                subtitle: subtitle)
+            ScreenHeader(title: title, subtitle: subtitle, actions: {
+                if selectedIDs != nil {
+                    CancelButton { selectedIDs = nil }
+                } else if model.albums.count > 1 {
+                    MoreMenu {
+                        Button {
+                            selectedIDs = []
+                        } label: {
+                            Label("Select", systemImage: "checkmark.circle")
+                        }
+                    }
+                }
+            })
             if model.albumsWithDelete.isEmpty {
                 MessageView(
                     icon: "folder",
@@ -196,9 +264,37 @@ struct AlbumsView: View {
                 .frame(maxHeight: .infinity)
             } else {
                 AlbumGrid(
-                    albums: model.albumsWithDelete,
-                    onTap: { path = [$0.id] },
+                    // The Delete album can't be combined with others.
+                    albums: selectedIDs == nil ? model.albumsWithDelete : model.albums,
+                    checkedIDs: selectedIDs ?? [],
+                    checkedText: "Selected",
+                    onTap: tap,
                     onMove: { model.setAlbumOrder($0) })
+                footer
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(Theme.page.ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        if let count = selectedIDs?.count {
+            Button {
+                showsCombine = true
+            } label: {
+                Text(count < 2 ? "Combine" : "Combine \(count.formatted()) albums")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(count < 2 || model.isWorking)
+            .opacity(count < 2 ? 0.45 : 1)
+            .padding(16)
+        } else {
+            VStack(spacing: 12) {
+                if let combination = model.combination {
+                    CombinedCard(model: model, combination: combination)
+                }
                 Button {
                     nameNewAlbum()
                 } label: {
@@ -206,11 +302,18 @@ struct AlbumsView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())
-                .padding(16)
             }
+            .padding(16)
         }
-        .frame(maxWidth: .infinity)
-        .background(Theme.page.ignoresSafeArea())
+    }
+
+    private func tap(_ album: Album) {
+        guard var ids = selectedIDs else {
+            path = [album.id]
+            return
+        }
+        if ids.remove(album.id) == nil { ids.insert(album.id) }
+        selectedIDs = ids
     }
 
     private func nameNewAlbum() {
@@ -226,6 +329,8 @@ private struct AlbumPage: View {
     @AppStorage(PhotoList.showsDeletedKey) private var showsDeleted = true
     /// Nil until the first load is done.
     @State private var timeline: PhotoTimeline?
+    @State private var cache = PhotoIndexCache()
+    @State private var selection: PhotoSelection?
     @State private var isRenaming = false
     @State private var newTitle = ""
     /// Why the last rename didn't work.
@@ -258,12 +363,13 @@ private struct AlbumPage: View {
         .background(Theme.page.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(selection != nil)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 2) {
-                    Text(title)
+                    Text(selection?.title ?? title)
                         .font(.subheadline.weight(.semibold))
-                    Text(subtitle)
+                    Text(selection == nil ? subtitle : PhotoSelection.hint)
                         .font(.caption)
                         .foregroundColor(Theme.secondaryText)
                         .monospacedDigit()
@@ -272,8 +378,12 @@ private struct AlbumPage: View {
                 .accessibilityElement(children: .combine)
             }
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if let timeline, timeline.photos.count > 0 { LayoutButton() }
-                moreMenu
+                if selection != nil {
+                    CancelButton { selection = nil }
+                } else {
+                    if let timeline, timeline.isByDate, timeline.photos.count > 0 { LayoutButton() }
+                    moreMenu
+                }
             }
         }
         .toolbarBackground(Theme.surface, for: .navigationBar)
@@ -292,11 +402,18 @@ private struct AlbumPage: View {
     /// Loads again when something is added to the album or taken out.
     private var loadID: String {
         let deleted = hidesDeleted ? "\(model.deleteCount) hidden" : "shown"
-        return "\(model.loadCount) \(model.savedCount) \(album?.count ?? 0) \(deleted)"
+        return "\(version) \(deleted)"
+    }
+
+    /// Changes when the album has to be gone through again.
+    private var version: String {
+        "\(model.loadCount) \(model.albumVersions[albumID] ?? 0)"
     }
 
     private var moreMenu: some View {
         MoreMenu {
+            SelectButton(
+                selection: $selection, isEnabled: (timeline?.photos.count ?? 0) > 0)
             if album?.isDeleteAlbum != true { ShowDeletedToggle() }
             // iOS has no link to an album, so this says where to find it.
             Section("In Photos, look for \u{201C}\(title)\u{201D} under Albums") {
@@ -322,8 +439,7 @@ private struct AlbumPage: View {
     private var content: some View {
         if let timeline, timeline.photos.count > 0 {
             BrowsableTimeline(
-                model: model, timeline: timeline,
-                marksDeleted: album?.isDeleteAlbum != true)
+                model: model, timeline: timeline, album: album, selection: $selection)
         } else if timeline != nil {
             Text(hidesDeleted && (album?.count ?? 0) > 0
                 ? "Nothing to show. Deleted items are hidden."
@@ -339,12 +455,16 @@ private struct AlbumPage: View {
 
     private func load() async {
         let id = albumID
-        let hiddenIDs = hidesDeleted ? model.deletedIDs : []
-        let loaded = await Task.detached(priority: .userInitiated) {
-            PhotoTimeline(PhotoList(
-                PhotoStore.items(inAlbum: id, sortedByDate: true), hiding: hiddenIDs))
-        }.value
-        if !Task.isCancelled { timeline = loaded }
+        if album?.isDeleteAlbum == true {
+            // What was deleted last comes first there.
+            timeline = PhotoTimeline(inOrder: PhotoStore.newestAdded(inAlbum: id))
+            return
+        }
+        let index = await cache.index(of: id, version: version) {
+            PhotoStore.items(inAlbum: id, sortedByDate: true)
+        }
+        if Task.isCancelled { return }
+        timeline = index.timeline(hiding: hidesDeleted ? model.deletedIDs : [])
     }
 
     private func rename() {

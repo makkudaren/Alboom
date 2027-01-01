@@ -87,11 +87,14 @@ enum PhotoStore {
 
         var items: [PHAsset] = []
         var groups = PhotoGroups(now: Date())
+        let deleteID = albums.first { $0.isEditable && $0.isDeleteAlbum }?.id
         allItems().enumerateObjects { asset, _, _ in
             items.append(asset)
+            let albumIDs = memberships[asset.localIdentifier]
             groups.add(
-                date: asset.creationDate,
-                isSorted: memberships[asset.localIdentifier] != nil)
+                asset,
+                isSorted: albumIDs != nil,
+                isDeleted: deleteID.map { albumIDs?.contains($0) == true } ?? false)
         }
         return Snapshot(items: items, memberships: memberships, albums: albums, groups: groups)
     }
@@ -123,6 +126,12 @@ enum PhotoStore {
             withLocalIdentifiers: [id], options: nil).firstObject
         else { return PHFetchResult<PHAsset>() }
         return PHAsset.fetchAssets(in: collection, options: sortedByDate ? newestFirst() : nil)
+    }
+
+    /// Everything in an album, starting with what was added last. Photos adds to the end
+    /// of an album.
+    static func newestAdded(inAlbum id: String) -> PhotoList {
+        PhotoList(items(inAlbum: id), reversed: true)
     }
 
     private static func newestFirst(matching predicate: NSPredicate? = nil) -> PHFetchOptions {
@@ -162,6 +171,84 @@ enum PhotoStore {
         }
         guard isItem(asset, inAlbum: albumID) else { throw PhotoStoreError.notSaved }
         return true
+    }
+
+    /// Adds items at the end of an album, in this order. Returns how many were added,
+    /// without the ones that were in it already or are no longer in the library.
+    static func add(photoIDs: [String], toAlbum albumID: String) async throws -> Int {
+        let collection = try findAlbum(albumID)
+        let missing = Set(photoIDs).subtracting(ids(inAlbum: albumID))
+        var found: [String: PHAsset] = [:]
+        PHAsset.fetchAssets(withLocalIdentifiers: Array(missing), options: nil)
+            .enumerateObjects { asset, _, _ in found[asset.localIdentifier] = asset }
+        let assets = photoIDs.compactMap { found.removeValue(forKey: $0) }
+        guard !assets.isEmpty else { return 0 }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest(for: collection)?.addAssets(assets as NSArray)
+        }
+        guard Set(assets.map(\.localIdentifier)).isSubset(of: ids(inAlbum: albumID)) else {
+            throw PhotoStoreError.notSaved
+        }
+        return assets.count
+    }
+
+    // MARK: - Combining albums
+
+    /// Looks up what has to move, without changing anything. Undo needs this too.
+    static func planCombination(
+        of albums: [Album], into target: Album
+    ) async throws -> AlbumCombination {
+        _ = try findAlbum(target.id)
+        var sources: [AlbumCombination.Source] = []
+        var dates: [String: Date] = [:]
+        for album in albums where album.id != target.id {
+            guard try findAlbum(album.id).canPerform(.removeContent) else {
+                throw PhotoStoreError.albumMissing
+            }
+            var photoIDs: [String] = []
+            items(inAlbum: album.id).enumerateObjects { photo, _, _ in
+                photoIDs.append(photo.localIdentifier)
+                dates[photo.localIdentifier] = photo.creationDate ?? .distantPast
+            }
+            sources.append(AlbumCombination.Source(
+                id: album.id, title: album.title, photoIDs: photoIDs))
+        }
+        for id in ids(inAlbum: target.id) { dates[id] = nil }
+        // Oldest first, like photos that are added as they're taken.
+        let added = dates.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.map(\.key)
+        return AlbumCombination(
+            targetID: target.id, targetTitle: target.title, sources: sources, addedIDs: added)
+    }
+
+    /// Nothing leaves an album until all of it is in the combined one. If this stops
+    /// halfway, photos are in both.
+    static func combine(_ combination: AlbumCombination) async throws {
+        _ = try await add(photoIDs: combination.addedIDs, toAlbum: combination.targetID)
+        let combined = Set(ids(inAlbum: combination.targetID))
+        guard combination.sources.allSatisfy({ combined.isSuperset(of: $0.photoIDs) }) else {
+            throw PhotoStoreError.notSaved
+        }
+        for source in combination.sources where !source.photoIDs.isEmpty {
+            try await remove(photoIDs: source.photoIDs, fromAlbum: source.id)
+        }
+    }
+
+    /// Puts photos back in the albums they came from, and only then takes them out of
+    /// the combined one. Also works if combining stopped halfway.
+    static func undo(_ combination: AlbumCombination) async throws {
+        var returned = Set<String>()
+        for source in combination.sources {
+            var id = source.id
+            if (try? findAlbum(id)) == nil {
+                // The empty album was deleted in Photos in the meantime.
+                id = try await createAlbum(titled: source.title, photoID: nil)
+            }
+            _ = try await add(photoIDs: source.photoIDs, toAlbum: id)
+            returned.formUnion(ids(inAlbum: id))
+        }
+        let leaving = combination.addedIDs.filter { returned.contains($0) }
+        guard !leaving.isEmpty, (try? findAlbum(combination.targetID)) != nil else { return }
+        try await remove(photoIDs: leaving, fromAlbum: combination.targetID)
     }
 
     /// Where an item is in an album, or nil if it isn't in it.

@@ -31,7 +31,8 @@ struct MediaPage: View {
     }
 }
 
-/// Shows a still from the video. Tapping plays and pauses it.
+/// Shows a still from the video. Tapping plays and pauses it. After that, a bar at the
+/// bottom goes forward and back.
 private struct VideoPage: View {
     let asset: PHAsset
     let label: String
@@ -51,7 +52,11 @@ private struct VideoPage: View {
             }
             control
         }
-        .overlay(alignment: .bottom) { timeLabel.opacity(isZoomed ? 0 : 1) }
+        .overlay(alignment: .bottom) {
+            bottomBar
+                .opacity(isZoomed ? 0 : 1)
+                .allowsHitTesting(!isZoomed)
+        }
         .contentShape(Rectangle())
         // Waits to see if a second tap follows, because that zooms. The pager does that.
         .gesture(TapGesture(count: 2).exclusively(
@@ -60,6 +65,8 @@ private struct VideoPage: View {
         .accessibilityLabel("Video \(label), \(asset.durationText)")
         .accessibilityHint(playback.isPlaying ? "Pauses the video" : "Plays the video")
         .accessibilityAction { playback.toggle(asset) }
+        .accessibilityAction(named: "Forward 10 seconds") { playback.skip(by: 10) }
+        .accessibilityAction(named: "Back 10 seconds") { playback.skip(by: -10) }
         .onChange(of: isActive) { active in
             if !active { playback.stop() }
         }
@@ -78,7 +85,7 @@ private struct VideoPage: View {
             ProgressView()
                 .padding(16)
                 .background(Circle().fill(.black.opacity(0.6)))
-        } else if !playback.isPlaying && !isZoomed {
+        } else if !playback.isPlaying && !playback.isScrubbing && !isZoomed {
             Image(systemName: "play.fill")
                 .font(.title2)
                 .foregroundColor(.white)
@@ -87,16 +94,87 @@ private struct VideoPage: View {
         }
     }
 
-    private var timeLabel: some View {
-        Text(timeText)
-            .monospacedDigit()
-            .mediaBadge()
+    @ViewBuilder
+    private var bottomBar: some View {
+        if playback.player != nil {
+            VideoTimeline(
+                elapsed: playback.elapsed,
+                length: playback.length ?? asset.duration,
+                onScrub: { playback.scrub(to: $0) },
+                onEnd: { playback.endScrubbing() })
+                .background { if !isZoomed { ZoomShield() } }
+        } else {
+            Text(playback.failed ? "Couldn't play this video" : asset.durationText)
+                .monospacedDigit()
+                .mediaBadge()
+        }
+    }
+}
+
+/// How far a video is. Drag along it, or tap a place, to go there.
+private struct VideoTimeline: View {
+    let elapsed: TimeInterval
+    let length: TimeInterval
+    let onScrub: (TimeInterval) -> Void
+    let onEnd: () -> Void
+
+    @GestureState private var isDragging = false
+
+    private var fraction: CGFloat {
+        length > 0 ? CGFloat(min(1, max(0, elapsed / length))) : 0
     }
 
-    private var timeText: String {
-        if playback.failed { return "Couldn't play this video" }
-        if playback.player == nil { return asset.durationText }
-        return "\(PHAsset.timeText(playback.elapsed)) / \(asset.durationText)"
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(PHAsset.timeText(elapsed))
+            bar
+            Text(PHAsset.timeText(length))
+        }
+        .font(.caption.weight(.medium))
+        .monospacedDigit()
+        .foregroundColor(.white)
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .background(Capsule().fill(.black.opacity(0.6)).padding(.vertical, 4))
+        .contentShape(Rectangle())
+        // Missing the bar by a little shouldn't pause the video.
+        .onTapGesture {}
+        .frame(maxWidth: 480)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .onChange(of: isDragging) { dragging in
+            // Also when the system cancels the drag.
+            if !dragging { onEnd() }
+        }
+    }
+
+    private var bar: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            let knob: CGFloat = isDragging ? 18 : 12
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.white.opacity(0.35))
+                    .frame(height: 4)
+                Capsule()
+                    .fill(.white)
+                    .frame(width: width * fraction, height: 4)
+                Circle()
+                    .fill(.white)
+                    .frame(width: knob, height: knob)
+                    .offset(x: width * fraction - knob / 2)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            // Goes before the pager's own drag, so this doesn't swipe.
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($isDragging) { _, state, _ in state = true }
+                    .onChanged { value in
+                        onScrub(length * Double(min(1, max(0, value.location.x / width))))
+                    }
+                    .onEnded { _ in onEnd() })
+        }
     }
 }
 
@@ -152,6 +230,12 @@ private final class VideoPlayback: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var failed = false
     @Published private(set) var elapsed: TimeInterval = 0
+    /// Nil until the player knows. Slow motion takes longer than the recording did.
+    @Published private(set) var length: TimeInterval?
+    @Published private(set) var isScrubbing = false
+    /// Only one jump at a time, so the picture keeps up with the finger.
+    private var isSeeking = false
+    private var needsSeek = false
     private var timeObserver: Any?
     /// Goes up on every stop, so a video that loads too late is ignored.
     private var generation = 0
@@ -160,6 +244,7 @@ private final class VideoPlayback: ObservableObject {
         if isPlaying {
             pause()
         } else if let player {
+            if let length, elapsed >= length - 0.1 { jump(to: 0) }
             player.play()
             isPlaying = true
         } else if !isLoading {
@@ -182,15 +267,82 @@ private final class VideoPlayback: ObservableObject {
         isLoading = false
         failed = false
         elapsed = 0
+        length = nil
+        isScrubbing = false
+        isSeeking = false
+        needsSeek = false
+    }
+
+    /// Holds the video still while the finger moves. `endScrubbing` lets it go on.
+    func scrub(to time: TimeInterval) {
+        guard let player else { return }
+        if !isScrubbing {
+            isScrubbing = true
+            player.pause()
+        }
+        jump(to: time)
+    }
+
+    func endScrubbing() {
+        guard isScrubbing else { return }
+        isScrubbing = false
+        // Now to the exact place.
+        jump(to: elapsed)
+        if isPlaying { player?.play() }
+    }
+
+    func skip(by seconds: TimeInterval) {
+        guard let length else { return }
+        jump(to: min(length, max(0, elapsed + seconds)))
+        if isPlaying { player?.play() }
+    }
+
+    private func jump(to time: TimeInterval) {
+        elapsed = time
+        seek()
+    }
+
+    private func seek() {
+        guard let player else { return }
+        guard !isSeeking else {
+            needsSeek = true
+            return
+        }
+        isSeeking = true
+        needsSeek = false
+        let generation = self.generation
+        // Close is good enough while dragging, and much faster.
+        let tolerance = CMTime(seconds: isScrubbing ? 0.1 : 0, preferredTimescale: 600)
+        player.seek(
+            to: CMTime(seconds: elapsed, preferredTimescale: 600),
+            toleranceBefore: tolerance, toleranceAfter: tolerance
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == generation else { return }
+                self.isSeeking = false
+                if self.needsSeek { self.seek() }
+            }
+        }
+    }
+
+    private func show(_ time: TimeInterval) {
+        if let duration = player?.currentItem?.duration, duration.isNumeric,
+           length != duration.seconds {
+            length = duration.seconds
+        }
+        // The player is still on its way to where the finger is.
+        if !isScrubbing && !isSeeking { elapsed = time }
     }
 
     func finished(_ notification: Notification) {
-        guard let player, let item = notification.object as? AVPlayerItem,
-              item === player.currentItem
+        guard let item = notification.object as? AVPlayerItem,
+              item === player?.currentItem
         else { return }
+        // It ended just before it went back to an earlier place.
+        let isGoingBack = isSeeking && elapsed < (length ?? 0) - 0.2
+        guard !isScrubbing, !isGoingBack else { return }
         isPlaying = false
-        elapsed = 0
-        player.seek(to: .zero)
+        jump(to: 0)
         Sound.stop()
     }
 
@@ -210,10 +362,10 @@ private final class VideoPlayback: ObservableObject {
         guard generation == self.generation else { return }
         let player = AVPlayer(playerItem: item)
         timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(value: 1, timescale: 4), queue: .main
+            forInterval: CMTime(value: 1, timescale: 10), queue: .main
         ) { [weak self] time in
             MainActor.assumeIsolated {
-                self?.elapsed = time.seconds
+                self?.show(time.seconds)
             }
         }
         self.player = player

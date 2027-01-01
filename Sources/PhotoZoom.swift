@@ -112,6 +112,35 @@ struct ZoomGestures: UIViewRepresentable {
     }
 }
 
+/// Goes behind a control on top of a photo, so that touches on it don't zoom the photo
+/// or count as a tap on it.
+struct ZoomShield: UIViewRepresentable {
+    final class ShieldView: UIView {
+        private static let all = NSHashTable<ShieldView>.weakObjects()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            Self.all.add(self)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("Only made in code")
+        }
+
+        static func covers(_ touch: UITouch) -> Bool {
+            all.allObjects.contains {
+                $0.window != nil && $0.window === touch.window
+                    && $0.bounds.contains(touch.location(in: $0))
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> ShieldView { ShieldView(frame: .zero) }
+
+    func updateUIView(_ view: ShieldView, context: Context) {}
+}
+
 final class ZoomGestureView: UIView, UIGestureRecognizerDelegate {
     var isOn = false
     var isZoomed = false
@@ -212,7 +241,8 @@ final class ZoomGestureView: UIView, UIGestureRecognizerDelegate {
     func gestureRecognizer(
         _ gesture: UIGestureRecognizer, shouldReceive touch: UITouch
     ) -> Bool {
-        isOn && (coversScreen || bounds.contains(touch.location(in: self)))
+        isOn && !ZoomShield.ShieldView.covers(touch)
+            && (coversScreen || bounds.contains(touch.location(in: self)))
     }
 
     func gestureRecognizer(

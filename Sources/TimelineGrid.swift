@@ -17,6 +17,8 @@ enum PhotoLayout: String {
 /// Finds photos in a timeline on screen, for the viewer that opens from it.
 final class TimelineGridProxy {
     fileprivate weak var view: TimelineGridView?
+    /// What was selected before the drag that is going on.
+    var selectionBeforeDrag: PhotoSelection?
 
     /// Where a photo is in the window.
     @MainActor
@@ -32,14 +34,24 @@ final class TimelineGridProxy {
     }
 }
 
-/// A timeline of photos with a handle at the side for scrolling through time. Uses a collection view, because a SwiftUI grid can't
-/// jump to an exact place in a large library.
+/// Dragging across photos to select them. Gets where it started and where the finger is.
+enum SelectionDrag {
+    case began
+    case moved(from: Int, to: Int)
+    case ended
+}
+
+/// A timeline of photos with a handle at the side for scrolling through time. Uses a
+/// collection view, because a SwiftUI grid can't jump to an exact place in a large library.
 struct TimelineGrid: UIViewRepresentable {
     let timeline: PhotoTimeline
     let layout: PhotoLayout
     let proxy: TimelineGridProxy
     let mark: (PHAsset) -> PhotoMark
+    /// Nil while not selecting.
+    let selectedIDs: Set<String>?
     let onTap: (Int) -> Void
+    let onDrag: (SelectionDrag) -> Void
 
     func makeUIView(context: Context) -> TimelineGridView {
         let view = TimelineGridView(frame: .zero)
@@ -49,7 +61,9 @@ struct TimelineGrid: UIViewRepresentable {
 
     func updateUIView(_ view: TimelineGridView, context: Context) {
         view.onTap = onTap
+        view.onDrag = onDrag
         view.mark = mark
+        view.selectedIDs = selectedIDs
         view.show(timeline, as: layout)
         view.updateMarks()
     }
@@ -57,7 +71,14 @@ struct TimelineGrid: UIViewRepresentable {
 
 final class TimelineGridView: UIView {
     var onTap: (Int) -> Void = { _ in }
+    var onDrag: (SelectionDrag) -> Void = { _ in }
     var mark: (PHAsset) -> PhotoMark = { _ in .plain }
+    var selectedIDs: Set<String>? {
+        didSet {
+            let isSelecting = selectedIDs != nil
+            if selectPan.isEnabled != isSelecting { selectPan.isEnabled = isSelecting }
+        }
+    }
 
     private static let spacing: CGFloat = 2
     private static let handleSize = CGSize(width: 44, height: 56)
@@ -66,6 +87,12 @@ final class TimelineGridView: UIView {
 
     private let layout = UICollectionViewFlowLayout()
     private let collection: UICollectionView
+    private let selectPan = UIPanGestureRecognizer()
+    /// Where a drag to select started, and the last photo it reached.
+    private var dragStart: Int?
+    private var dragEnd: Int?
+    /// Scrolls while a drag is held near the top or bottom.
+    private var autoScroll: CADisplayLink?
     private let handle = UIView()
     private let dateLabel = UILabel()
 
@@ -107,6 +134,13 @@ final class TimelineGridView: UIView {
             withReuseIdentifier: Self.headerID)
         addSubview(collection)
         addHandle()
+
+        selectPan.addTarget(self, action: #selector(dragSelection))
+        selectPan.maximumNumberOfTouches = 1
+        selectPan.isEnabled = false
+        addGestureRecognizer(selectPan)
+        // Dragging sideways selects, and dragging up or down still scrolls.
+        collection.panGestureRecognizer.require(toFail: selectPan)
     }
 
     required init?(coder: NSCoder) {
@@ -157,6 +191,8 @@ final class TimelineGridView: UIView {
         else { return }
         let photo = timeline.photos.object(at: photoIndex(at: path))
         (cell as? ThumbnailCell)?.show(mark(photo))
+        (cell as? ThumbnailCell)?.show(
+            isSelected: selectedIDs?.contains(photo.localIdentifier) == true)
     }
 
     fileprivate func frame(ofPhoto index: Int) -> CGRect? {
@@ -245,6 +281,79 @@ final class TimelineGridView: UIView {
         return IndexPath(item: index - sections[section].range.lowerBound, section: section)
     }
 
+    // MARK: - Selecting
+
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        guard gesture === selectPan else { return super.gestureRecognizerShouldBegin(gesture) }
+        let velocity = selectPan.velocity(in: self)
+        return abs(velocity.x) > abs(velocity.y)
+    }
+
+    @objc private func dragSelection() {
+        switch selectPan.state {
+        case .began:
+            let point = selectPan.location(in: collection)
+            let moved = selectPan.translation(in: collection)
+            dragStart = nearestPhoto(to: CGPoint(x: point.x - moved.x, y: point.y - moved.y))
+            dragEnd = nil
+            onDrag(.began)
+            followDrag()
+        case .changed:
+            followDrag()
+        case .ended, .cancelled, .failed:
+            stopAutoScroll()
+            dragStart = nil
+            onDrag(.ended)
+        default:
+            break
+        }
+    }
+
+    private func followDrag() {
+        guard let dragStart,
+              let index = nearestPhoto(to: selectPan.location(in: collection))
+        else { return }
+        if index != dragEnd {
+            dragEnd = index
+            onDrag(.moved(from: dragStart, to: index))
+        }
+        if autoScrollSpeed == 0 {
+            stopAutoScroll()
+        } else if autoScroll == nil {
+            let link = CADisplayLink(target: self, selector: #selector(scrollDuringDrag))
+            link.add(to: .main, forMode: .common)
+            autoScroll = link
+        }
+    }
+
+    /// In points per second. Faster closer to the edge.
+    private var autoScrollSpeed: CGFloat {
+        let edge: CGFloat = 50
+        let y = selectPan.location(in: self).y
+        if y < edge { return (y - edge) * 12 }
+        if y > bounds.height - edge { return (y - bounds.height + edge) * 12 }
+        return 0
+    }
+
+    @objc private func scrollDuringDrag(_ link: CADisplayLink) {
+        let offset = collection.contentOffset.y + autoScrollSpeed * CGFloat(link.duration)
+        collection.contentOffset = CGPoint(x: 0, y: min(scrollableHeight, max(0, offset)))
+        followDrag()
+    }
+
+    private func stopAutoScroll() {
+        autoScroll?.invalidate()
+        autoScroll = nil
+    }
+
+    /// Also works between photos and past the end of a row.
+    private func nearestPhoto(to point: CGPoint) -> Int? {
+        guard let first = photo(at: point.y) else { return nil }
+        let section = sections[lastSection(where: { $0.top <= point.y })]
+        let column = min(style.columns - 1, max(0, Int(point.x / (side + Self.spacing))))
+        return min(first + column, section.range.upperBound - 1)
+    }
+
     // MARK: - Handle
 
     private func addHandle() {
@@ -291,6 +400,8 @@ final class TimelineGridView: UIView {
             x: bounds.width - Self.handleSize.width / 2,
             y: Self.handleSize.height / 2 + fraction * (bounds.height - Self.handleSize.height))
 
+        // In another order, the date would jump around.
+        guard timeline.isByDate else { return }
         dateLabel.text = dateText(at: offset + fraction * bounds.height)
         let width = dateLabel.intrinsicContentSize.width + 24
         let height = max(32, dateLabel.intrinsicContentSize.height + 12)
@@ -321,7 +432,7 @@ final class TimelineGridView: UIView {
         guard handle.alpha != alpha else { return }
         UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) {
             self.handle.alpha = alpha
-            self.dateLabel.alpha = alpha
+            self.dateLabel.alpha = self.timeline.isByDate ? alpha : 0
         }
     }
 
@@ -462,6 +573,11 @@ private final class ThumbnailCell: UICollectionViewCell {
     private let albumIcon = UIImageView(image: UIImage(
         systemName: "folder.fill",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 8)))
+    private let tick = UIImageView(image: UIImage(
+        systemName: "checkmark.circle.fill",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 20)
+            .applying(UIImage.SymbolConfiguration(
+                paletteColors: [.white, UIColor(Theme.accent)]))))
     private var mark = PhotoMark.plain
     private let loader = PhotoLoader()
     private var imageUpdates: AnyCancellable?
@@ -512,6 +628,15 @@ private final class ThumbnailCell: UICollectionViewCell {
             lengthLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
         ])
 
+        contentView.layer.borderColor = UIColor(Theme.accent).cgColor
+        tick.alpha = 0
+        tick.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(tick)
+        NSLayoutConstraint.activate([
+            tick.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -7),
+            tick.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -7),
+        ])
+
         isAccessibilityElement = true
         accessibilityTraits = .button
         imageUpdates = loader.$image.sink { [weak self] image in
@@ -531,6 +656,12 @@ private final class ThumbnailCell: UICollectionViewCell {
         albumIcon.alpha = mark == .inAlbum ? 1 : 0
         accessibilityValue = mark.accessibilityText
         if hasChanged { colorAlbumIcon() }
+    }
+
+    func show(isSelected: Bool) {
+        tick.alpha = isSelected ? 1 : 0
+        contentView.layer.borderWidth = isSelected ? 3 : 0
+        accessibilityTraits = isSelected ? [.button, .selected] : .button
     }
 
     private func colorAlbumIcon() {

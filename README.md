@@ -1,8 +1,9 @@
 # Album Sorter
 
-An iPhone app for sorting a backlog of photos and videos into albums. The home
-screen shows your progress and lets you pick what to sort. The app then shows you
-what isn't in any album yet, one at a time.
+An iPhone app for sorting a backlog of photos and videos into albums. The
+home screen shows your progress, with a card for every month and year, and lets you
+pick what to sort. The Organize tab then shows you what isn't in any album yet, one
+at a time.
 
 - Swipe left to skip and right to bring the last one back.
 - Tap an album to file the current item, or create a new one.
@@ -10,12 +11,13 @@ what isn't in any album yet, one at a time.
   if you don't have it yet. Swipe up again on something in "[DELETE]" to take it out.
 - Pull down to make it a favorite.
 - Tap a video to play or pause it. Hold a Live Photo to play it. Both play with
-  sound, even when the iPhone is set to silent.
+  sound, even when the iPhone is set to silent. Once a video has started, drag along
+  the bar at the bottom to go forward or back.
 - Pinch or double-tap to zoom in, and drag to move around. Double-tap again to
   zoom out.
 - Undo reverses filing, deleting and favorites.
 - Tap the info button for the date, file size, resolution, camera settings and
-  location, and to open Photos.
+  location, and to share it.
 - Small previews above the photo show what comes next. Tap one to go to it.
 - Turn on "Include sorted" to go through items that are already in albums too.
   Tap another album to add an item to it, or a checked album to take it out.
@@ -35,13 +37,30 @@ itself. When you open it, only its top right corner looks like that. To hide it
 from the Photos tab and your albums, turn off "Show deleted items" in the menu with
 the three dots.
 
+To go on in the Organize tab from an open photo, tap its info button and then "Organize
+from here". If it's in an album already, you start with the next one that isn't.
+
+Share, in the same place, opens the share sheet of iOS. It sends a full-quality copy
+with any edits, including details such as the location. A Live Photo is sent as a still
+photo.
+
+To change many items at once, open the menu with the three dots in the Photos tab or
+an album and choose Select. Tap items or drag across them, and then add them to an
+album, take them out of this one, or move them to "[DELETE]". That album shows what
+you put in it last first.
+
+To combine albums, open the menu with the three dots in the Albums tab, choose Select
+and tap two or more. Everything goes into one of them or into a new album, and the
+others stay, empty. Photos only leave an album once the app has checked that they're
+in the combined one. Undo stays below your albums until you close it. To remove an
+empty album, delete it in the Photos app.
+
 To change the order of your albums, tap Reorder on the Organize screen, then hold
 an album and drag it. The Albums tab shows them in the same order. This doesn't change their order in
 the Photos app. An album's page has a menu for renaming it and for opening Photos.
 
-Apple has no official link to one photo or album. The app asks Photos to show the
-photo, but iOS may open your recent items instead, so the button says which date
-or album to look for. Opening Photos never changes anything.
+Apple has no link to one album, so that menu says which album to look for. Opening
+Photos never changes anything.
 
 **The app never deletes or edits photos or videos.** It only changes albums and
 favorites. "[DELETE]" is an ordinary album, and the red number on the trash
@@ -93,12 +112,15 @@ at 120 and 180 pixels, so export both again after changing it.
 ## Code
 
 - `PhotoStore.swift` does all reading from and writing to the photo library.
+- `PhotoShare.swift` makes a copy to share and opens the share sheet.
 - `PhotosApp.swift` opens Apple's Photos app.
 - `SorterModel.swift` holds the batch, your place in it and the undo history.
 - `PhotoGroup.swift` defines the time periods and counts the photos in each.
 - `OrganizeView.swift` is the main screen. `SwipePager.swift` draws its cards and
   handles the gestures, and `Filmstrip.swift` shows the small previews.
 - `PhotoZoom.swift` handles pinching, double-tapping and moving a zoomed photo.
+- `CombineAlbums.swift` asks where to combine albums, and offers to undo it.
+- `Selection.swift` has what's selected in a timeline, and the buttons for it.
 - `PhotoActions.swift` has the buttons on an open photo, and `PhotoMark.swift` draws
   what previews show about an item.
 - `InfoView.swift` shows the details that `PhotoDetails.swift` reads.

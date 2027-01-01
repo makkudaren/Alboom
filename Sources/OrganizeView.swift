@@ -521,7 +521,7 @@ struct AlbumPicker: View {
                 MessageView(
                     icon: "folder",
                     title: "No albums yet",
-                    message: "Create one to file the current item.",
+                    message: "Create one to start sorting into.",
                     actionTitle: "New album",
                     action: onNew)
                     .frame(maxHeight: .infinity)

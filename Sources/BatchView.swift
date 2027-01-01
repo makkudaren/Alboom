@@ -63,7 +63,8 @@ struct BatchView: View {
                 count: items.count,
                 photo: { [items] in items[$0] },
                 position: opened.id,
-                onClose: { withoutAnimation { self.opened = nil } })
+                onClose: { withoutAnimation { self.opened = nil } },
+                onOrganize: onClose)
         }
     }
 

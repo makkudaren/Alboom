@@ -1,4 +1,4 @@
-import Foundation
+import Photos
 
 /// A set of photos to sort: the whole library or one period of time.
 struct PhotoGroup: Identifiable, Equatable {
@@ -16,7 +16,11 @@ struct PhotoGroup: Identifiable, Equatable {
     let period: Period
     var total = 0
     var sorted = 0
+    /// Photos to show for it, the best first. Empty if it only has deleted things.
+    private(set) var covers: [PHAsset] = []
+    private var coverRanks: [Int] = []
 
+    var cover: PHAsset? { covers.first }
     var unsorted: Int { total - sorted }
     var fraction: Double { total == 0 ? 0 : Double(sorted) / Double(total) }
 
@@ -36,9 +40,25 @@ struct PhotoGroup: Identifiable, Equatable {
         }
     }
 
-    mutating func count(isSorted: Bool) {
+    init(id: String, title: String, period: Period) {
+        self.id = id
+        self.title = title
+        self.period = period
+    }
+
+    /// `rank` says how good a cover the photo is. Nil if it can't be one.
+    mutating func count(_ photo: PHAsset, isSorted: Bool, rank: Int?) {
         total += 1
         if isSorted { sorted += 1 }
+        guard let rank else { return }
+        let place = coverRanks.firstIndex { $0 < rank } ?? coverRanks.count
+        guard place < 3 else { return }
+        covers.insert(photo, at: place)
+        coverRanks.insert(rank, at: place)
+        if covers.count > 3 {
+            covers.removeLast()
+            coverRanks.removeLast()
+        }
     }
 }
 
@@ -48,6 +68,8 @@ struct PhotoGroups {
     var recent: [PhotoGroup] = []
     var months: [PhotoGroup] = []
     var years: [PhotoGroup] = []
+    /// The newest photos that weren't sorted when the library was loaded.
+    private(set) var unsorted: [PHAsset] = []
 
     init() {}
 
@@ -70,12 +92,18 @@ struct PhotoGroups {
 
     /// Counts a photo in every group it belongs to. Photos must arrive newest
     /// first, so each month and year is finished before the next one starts.
-    mutating func add(date: Date?, isSorted: Bool) {
-        everything.count(isSorted: isSorted)
-        guard let date else { return }
+    mutating func add(_ photo: PHAsset, isSorted: Bool, isDeleted: Bool) {
+        var rank: Int?
+        if !isDeleted {
+            // Favorites make the best covers, and screenshots the worst.
+            rank = photo.isFavorite ? 2 : photo.mediaSubtypes.contains(.photoScreenshot) ? 0 : 1
+        }
+        if !isSorted && unsorted.count < 60 { unsorted.append(photo) }
+        everything.count(photo, isSorted: isSorted, rank: rank)
+        guard let date = photo.creationDate else { return }
 
         for index in recent.indices where recent[index].contains(date) {
-            recent[index].count(isSorted: isSorted)
+            recent[index].count(photo, isSorted: isSorted, rank: rank)
         }
 
         if months.last?.contains(date) != true,
@@ -85,7 +113,7 @@ struct PhotoGroups {
                 title: date.formatted(.dateTime.month(.wide).year()),
                 period: .interval(interval)))
         }
-        if !months.isEmpty { months[months.count - 1].count(isSorted: isSorted) }
+        if !months.isEmpty { months[months.count - 1].count(photo, isSorted: isSorted, rank: rank) }
 
         if years.last?.contains(date) != true,
            let interval = Calendar.current.dateInterval(of: .year, for: date) {
@@ -94,7 +122,7 @@ struct PhotoGroups {
                 title: date.formatted(.dateTime.year()),
                 period: .interval(interval)))
         }
-        if !years.isEmpty { years[years.count - 1].count(isSorted: isSorted) }
+        if !years.isEmpty { years[years.count - 1].count(photo, isSorted: isSorted, rank: rank) }
     }
 
     /// Updates the sorted counts after a photo is filed (+1) or unfiled (-1).

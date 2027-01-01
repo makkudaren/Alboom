@@ -1,7 +1,8 @@
+import Photos
 import SwiftUI
 
-/// The home tab: progress and what to sort. Also the sheet for
-/// switching to another batch while sorting.
+/// The home tab: how far you are, and your photos by period as cards to sort. Also
+/// the sheet for switching to another batch while sorting.
 struct OverviewView: View {
     private enum Span: String, CaseIterable {
         case months = "Months"
@@ -13,6 +14,9 @@ struct OverviewView: View {
     @State private var span = Span.months
     /// The year whose months are shown. Nil means the newest one.
     @State private var yearID: String?
+    @ScaledMetric(relativeTo: .largeTitle) private var percentSize: CGFloat = 44
+
+    private static let gap: CGFloat = 8
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,10 +37,10 @@ struct OverviewView: View {
                 .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 24) {
                         progressCard
-                        groupCard(title: "Recent", groups: model.groups.recent)
-                        libraryCard
+                        recentCards
+                        library
                     }
                     .padding(16)
                 }
@@ -52,14 +56,31 @@ struct OverviewView: View {
 
     private var progressCard: some View {
         let everything = model.groups.everything
-        return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(everything.sorted.formatted()) of \(everything.total.formatted()) sorted")
-                    .font(.title3.weight(.semibold))
-                    .monospacedDigit()
-                Text(percentText(for: everything))
-                    .font(.caption)
-                    .foregroundColor(Theme.secondaryText)
+        let upNext = model.upNext
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(percentText(for: everything))
+                        .font(.system(size: percentSize, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    Text("\(everything.sorted.formatted()) of \(everything.total.formatted()) sorted")
+                        .font(.footnote)
+                        .foregroundColor(Theme.secondaryText)
+                }
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                if !upNext.isEmpty {
+                    Button {
+                        open(everything)
+                    } label: {
+                        PhotoFan(photos: upNext)
+                    }
+                    .buttonStyle(CardButtonStyle())
+                    // The button below does the same.
+                    .accessibilityHidden(true)
+                }
             }
             ProgressBar(fraction: everything.fraction)
 
@@ -81,36 +102,98 @@ struct OverviewView: View {
         .card()
     }
 
+    /// Periods without photos are left out.
+    @ViewBuilder
+    private var recentCards: some View {
+        let groups = model.groups.recent.filter { $0.total > 0 }
+        let covers = distinctCovers(of: groups)
+        if !groups.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Recent")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                HStack(spacing: Self.gap) {
+                    ForEach(groups) { group in
+                        GroupCard(group: group, title: group.title, photos: [covers[group.id]], height: 148) {
+                            open(group)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// This week and this month often have the same best photo.
+    private func distinctCovers(of groups: [PhotoGroup]) -> [String: PHAsset] {
+        var covers: [String: PHAsset] = [:]
+        for group in groups {
+            covers[group.id] = group.covers.first { !covers.values.contains($0) } ?? group.cover
+        }
+        return covers
+    }
+
     /// Months are shown one year at a time.
-    private var libraryCard: some View {
+    private var library: some View {
         let years = model.groups.years
         let index = years.firstIndex { $0.id == yearID } ?? 0
-        let shownMonths = years.isEmpty ? [] : model.groups.months(in: years[index])
-        return VStack(spacing: 0) {
+        let months = years.isEmpty ? [] : model.groups.months(in: years[index])
+        return VStack(spacing: Self.gap) {
             Picker("Group by", selection: $span.animation(.easeOut(duration: 0.2))) {
                 ForEach(Span.allCases, id: \.self) { Text($0.rawValue) }
             }
             .pickerStyle(.segmented)
-            .padding(12)
 
-            Theme.hairline.frame(height: 1)
-            if span == .months && !years.isEmpty {
-                yearBar(years, at: index)
-                Theme.hairline.frame(height: 1)
+            switch span {
+            case .months:
+                if !years.isEmpty { yearBar(years, at: index) }
+                monthCards(months)
+                    // Shorter years leave room below, so the page doesn't jump.
+                    .frame(minHeight: tallestYear, alignment: .top)
+                    .id(months.first?.id)
+                    .transition(.opacity)
+            case .years:
+                yearCards(years)
+                    .padding(.top, Self.gap)
+                    .transition(.opacity)
             }
-            rows(for: span == .months ? shownMonths : years)
-                .id(span == .months ? shownMonths.first?.id : span.rawValue)
-                .transition(.opacity)
         }
-        .card()
-        // Shorter years leave room below, so the page doesn't jump.
-        .frame(minHeight: tallestCard, alignment: .top)
     }
 
-    private var tallestCard: CGFloat {
+    private func monthCards(_ months: [PhotoGroup]) -> some View {
+        let column = GridItem(.flexible(), spacing: Self.gap)
+        return LazyVGrid(columns: [column, column], spacing: Self.gap) {
+            ForEach(months) { month in
+                GroupCard(
+                    group: month, title: month.monthName, photos: [month.cover],
+                    height: GroupCard.height
+                ) {
+                    open(month)
+                }
+            }
+        }
+    }
+
+    /// Each year shows a photo from up to four of its months.
+    private func yearCards(_ years: [PhotoGroup]) -> some View {
+        LazyVStack(spacing: Self.gap) {
+            ForEach(years) { year in
+                let covers: [PHAsset?] = model.groups.months(in: year)
+                    .compactMap(\.cover).prefix(4).map { Optional($0) }
+                GroupCard(
+                    group: year, title: year.title,
+                    photos: covers.isEmpty ? [nil] : covers,
+                    height: GroupCard.height
+                ) {
+                    open(year)
+                }
+            }
+        }
+    }
+
+    private var tallestYear: CGFloat {
         let groups = model.groups
-        let counts = groups.years.map { groups.months(in: $0).count } + [groups.years.count]
-        return CGFloat(counts.max() ?? 0) * 52 + 112
+        let rows = groups.years.map { (groups.months(in: $0).count + 1) / 2 }.max() ?? 0
+        return CGFloat(rows) * (GroupCard.height + Self.gap)
     }
 
     private func yearBar(_ years: [PhotoGroup], at index: Int) -> some View {
@@ -131,7 +214,6 @@ struct OverviewView: View {
         }
         .font(.footnote)
         .monospacedDigit()
-        .padding(.horizontal, 12)
         .frame(minHeight: 44)
     }
 
@@ -157,78 +239,149 @@ struct OverviewView: View {
         }
     }
 
-    private func groupCard(title: String, groups: [PhotoGroup]) -> some View {
-        VStack(spacing: 0) {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 12)
-            Theme.hairline.frame(height: 1)
-            rows(for: groups)
-        }
-        .card()
-    }
-
-    private func rows(for groups: [PhotoGroup]) -> some View {
-        LazyVStack(spacing: 0) {
-            ForEach(groups) { group in
-                GroupRow(group: group) { open(group) }
-            }
-        }
-        .padding(4)
-    }
-
     private func percentText(for group: PhotoGroup) -> String {
         // Rounded down, so 100% only shows when nothing is left.
         let percent = Int(group.fraction * 100)
-        if percent == 0 && group.sorted > 0 {
-            return "Less than 1% of your library is sorted"
-        }
-        return "\(percent)% of your library is sorted"
+        return percent == 0 && group.sorted > 0 ? "<1%" : "\(percent)%"
     }
 }
 
-private struct GroupRow: View {
+private extension PhotoGroup {
+    /// Without the year, for where that is already shown.
+    var monthName: String {
+        guard case .interval(let interval) = period else { return title }
+        return interval.start.formatted(.dateTime.month(.wide))
+    }
+}
+
+/// A period with a photo from it, how much is in it and how far you are.
+private struct GroupCard: View {
+    static let height: CGFloat = 132
+
     let group: PhotoGroup
+    let title: String
+    /// Side by side. Nil shows an icon.
+    let photos: [PHAsset?]
+    let height: CGFloat
     let action: () -> Void
 
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
-                    Text(group.title)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    if group.total > 0 && group.unsorted == 0 {
-                        Image(systemName: "checkmark")
-                            .foregroundColor(Theme.secondaryText)
-                    }
-                    Text(status)
-                        .foregroundColor(Theme.secondaryText)
-                        .monospacedDigit()
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                        .foregroundColor(Theme.secondaryText)
-                }
-                .font(.footnote)
-                ProgressBar(fraction: group.fraction, height: 3)
-            }
-            .padding(.horizontal, 8)
-            .frame(minHeight: 52)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(RowButtonStyle())
-        .disabled(group.total == 0)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("\(group.title), \(status)")
-        .accessibilityAction { action() }
+    private var isDone: Bool { group.unsorted == 0 }
+
+    private var size: String {
+        group.total == 1 ? "1 item" : "\(group.total.formatted()) items"
     }
 
     private var status: String {
-        if group.total == 0 { return "Nothing here" }
-        if group.unsorted == 0 { return "All \(group.total.formatted()) sorted" }
-        return "\(group.sorted.formatted()) of \(group.total.formatted())"
+        isDone ? "All sorted" : "\(group.unsorted.formatted()) left"
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 2) {
+                ForEach(photos.indices, id: \.self) { CoverPhoto(asset: photos[$0]) }
+            }
+            .overlay {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.1), location: 0.3),
+                        .init(color: .black.opacity(0.8), location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.footnote.weight(.semibold))
+                    // Below each other on a narrow card or with large numbers.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Text(size)
+                            Spacer(minLength: 0)
+                            Text(status)
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(size)
+                            Text(status)
+                        }
+                    }
+                    .font(.caption)
+                    .monospacedDigit()
+                    .opacity(0.85)
+                    ProgressBar(
+                        fraction: group.fraction, height: 4, track: .white.opacity(0.35))
+                        .padding(.top, 4)
+                }
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .padding(10)
+            }
+            .overlay(alignment: .topTrailing) {
+                if isDone { Tick().padding(8) }
+            }
+            .frame(height: height)
+            .card()
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(CardButtonStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(
+            "\(group.title), \(group.sorted.formatted()) of \(group.total.formatted()) sorted")
+        .accessibilityAction { action() }
+    }
+}
+
+/// The next photos to sort, like cards in a hand.
+private struct PhotoFan: View {
+    /// Up to three. The first one is in front.
+    let photos: [PHAsset]
+
+    var body: some View {
+        ZStack {
+            ForEach(photos.indices.reversed(), id: \.self) { index in
+                let side: CGFloat = index == 0 ? 0 : index == 1 ? 1 : -1
+                CoverPhoto(asset: photos[index])
+                    .frame(width: 72, height: 92)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(.white.opacity(0.9), lineWidth: 2))
+                    .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
+                    .rotationEffect(.degrees(side * 11))
+                    .offset(x: side * 30, y: abs(side) * 5)
+            }
+        }
+        .frame(width: 156, height: 112)
+    }
+}
+
+/// A photo cropped to whatever space it gets.
+private struct CoverPhoto: View {
+    let asset: PHAsset?
+    @StateObject private var loader = PhotoLoader()
+
+    var body: some View {
+        Theme.pressed
+            .overlay {
+                if let image = loader.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else if asset == nil {
+                    Image(systemName: "photo")
+                        .foregroundColor(Theme.secondaryText)
+                }
+            }
+            .clipped()
+            .onAppear { load() }
+            .onChange(of: asset?.localIdentifier) { _ in load() }
+            .onDisappear { loader.clear() }
+    }
+
+    private func load() {
+        if let asset {
+            loader.load(asset, pixels: 500, contentMode: .aspectFill)
+        } else {
+            loader.clear()
+        }
     }
 }

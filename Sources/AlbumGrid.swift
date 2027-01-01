@@ -7,6 +7,8 @@ struct AlbumGrid: UIViewRepresentable {
     let albums: [Album]
     /// Albums to show with a check.
     var checkedIDs: Set<String> = []
+    /// What VoiceOver says about the check.
+    var checkedText = "Contains this item"
     let onTap: (Album) -> Void
     /// Gets the albums' identifiers in their new order.
     let onMove: ([String]) -> Void
@@ -18,6 +20,7 @@ struct AlbumGrid: UIViewRepresentable {
     func updateUIView(_ view: AlbumGridView, context: Context) {
         view.onTap = onTap
         view.onMove = onMove
+        view.checkedText = checkedText
         view.show(albums, checkedIDs: checkedIDs)
     }
 }
@@ -25,6 +28,7 @@ struct AlbumGrid: UIViewRepresentable {
 final class AlbumGridView: UIView {
     var onTap: (Album) -> Void = { _ in }
     var onMove: ([String]) -> Void = { _ in }
+    var checkedText = ""
 
     private static let columns: CGFloat = 3
     private static let margin: CGFloat = 16
@@ -71,9 +75,16 @@ final class AlbumGridView: UIView {
     func show(_ albums: [Album], checkedIDs: Set<String>) {
         // Nothing may move underneath an album that is being dragged.
         guard grip == nil, albums != self.albums || checkedIDs != self.checkedIDs else { return }
+        let hasSameAlbums = albums == self.albums
         self.albums = albums
         self.checkedIDs = checkedIDs
-        collection.reloadData()
+        if hasSameAlbums {
+            // Keeps the covers, so they don't flash when one is checked.
+            collection.reconfigureItems(
+                at: albums.indices.map { IndexPath(item: $0, section: 0) })
+        } else {
+            collection.reloadData()
+        }
     }
 
     override func layoutSubviews() {
@@ -180,11 +191,11 @@ extension AlbumGridView: UICollectionViewDataSource, UICollectionViewDelegate {
         let cell = collectionView.dequeueReusableCell(
             withReuseIdentifier: Self.cellID, for: indexPath)
         let album = albums[indexPath.item]
-        let isChecked = checkedIDs.contains(album.id)
+        let checkedText = checkedIDs.contains(album.id) ? self.checkedText : nil
         // Runs again when the cell is pressed or let go.
         cell.configurationUpdateHandler = { [weak self] cell, state in
             cell.contentConfiguration = UIHostingConfiguration {
-                AlbumTile(album: album, isChecked: isChecked, isPressed: state.isHighlighted)
+                AlbumTile(album: album, checkedText: checkedText, isPressed: state.isHighlighted)
                     .accessibilityAction { self?.onTap(album) }
                     .accessibilityAction(named: "Move earlier") { self?.move(album, by: -1) }
                     .accessibilityAction(named: "Move later") { self?.move(album, by: 1) }
@@ -238,12 +249,13 @@ private struct AlbumTile: View {
     }
 
     let album: Album
-    let isChecked: Bool
+    /// Nil if the album isn't checked.
+    let checkedText: String?
     let isPressed: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Self.spacing) {
-            AlbumCover(album: album, isChecked: isChecked)
+            AlbumCover(album: album, isChecked: checkedText != nil)
             Text(album.title)
                 .font(.footnote.weight(.medium))
                 .foregroundColor(.primary)
@@ -258,6 +270,6 @@ private struct AlbumTile: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("\(album.title), \(album.count) items")
-        .accessibilityValue(isChecked ? "Contains this item" : "")
+        .accessibilityValue(checkedText ?? "")
     }
 }

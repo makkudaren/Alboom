@@ -9,6 +9,7 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = (ms) => new Promise((done) => setTimeout(done, reduceMotion ? 0 : ms));
 
 const icons = {
+  share: '<path d="M12 15V3M8 7l4-4 4 4M8 10H6v11h12V10h-2"/>',
   house: '<path d="M3 11l9-8 9 8M5 9.5V20h5v-6h4v6h5V9.5"/>',
   stack: '<rect x="4" y="9" width="16" height="11" rx="2"/><path d="M6 6h12M8 3h8"/>',
   grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1"/>',
@@ -72,6 +73,12 @@ function start(library, phase = 'ready') {
     picker: false,
     dialog: null,
     selected: new Set(),
+    /// What's selected in a timeline, or null while not selecting.
+    picked: null,
+    /// The albums picked to combine, or null while not selecting.
+    pickedAlbums: null,
+    /// What was combined last, for Undo.
+    combination: null,
     busy: false,
   };
   for (const album of state.albums) for (const id of album.items) countAlbum(id, 1);
@@ -246,6 +253,26 @@ function putBack(ids) {
   rebuildQueue();
 }
 
+// CombineAlbums.swift. Adds everything first, and only then takes it out of the others.
+function combineAlbums(albums, target) {
+  const sources = albums.filter((album) => album !== target).map((album) => ({ album, ids: [...album.items] }));
+  const added = [...new Set(sources.flatMap(({ ids }) => ids))].filter((id) => !target.items.includes(id))
+    .sort((a, b) => state.byID.get(a).date - state.byID.get(b).date);
+  for (const id of added) setMembership(state.byID.get(id), target, true);
+  for (const { album, ids } of sources) for (const id of ids) setMembership(state.byID.get(id), album, false);
+  state.combination = { target, sources, added };
+  state.history = [];
+}
+function undoCombination() {
+  const { target, sources, added } = state.combination;
+  for (const { album, ids } of sources) for (const id of ids) if (!album.items.includes(id)) setMembership(state.byID.get(id), album, true);
+  for (const id of added) if (target.items.includes(id)) setMembership(state.byID.get(id), target, false);
+  state.combination = null;
+  state.history = [];
+  rebuildQueue();
+}
+const listed = (names) => new Intl.ListFormat('en').format(names);
+
 // MARK: Shared pieces (Theme.swift, Grids.swift)
 
 const bar = (done, total, extra = '') =>
@@ -309,11 +336,11 @@ function thumb(item, showsDuration) {
 
 const cover = (album) => thumb(state.byID.get(album.items.at(-1)));
 
-const albumGrid = (act, item, list = sortingAlbums()) => `<div class="scroll" data-scroll="albums-${act}"><div class="albums">
-  ${list.map((album) => `<button data-act="${act}" data-id="${album.id}" class="${isIn(item, album.title) ? 'member' : ''}" aria-label="${esc(album.title)}, ${items(album.items.length)}${isIn(item, album.title) ? ', contains this item' : ''}">
-    ${memberCover(album, item)}<b>${esc(album.title)}</b><small>${num(album.items.length)}</small></button>`).join('')}</div></div>`;
+const albumGrid = (act, item, list = sortingAlbums(), picked) => `<div class="scroll" data-scroll="albums-${act}"><div class="albums">
+  ${list.map((album) => `<button data-act="${act}" data-id="${album.id}" class="${isIn(item, album.title) || picked?.has(album.id) ? 'member' : ''}" ${picked ? `aria-pressed="${picked.has(album.id)}"` : ''} aria-label="${esc(album.title)}, ${items(album.items.length)}${isIn(item, album.title) ? ', contains this item' : ''}">
+    ${memberCover(album, item, picked?.has(album.id))}<b>${esc(album.title)}</b><small>${num(album.items.length)}</small></button>`).join('')}</div></div>`;
 
-const memberCover = (album, item) => `<span class="cover">${cover(album)}${isDeleteAlbum(album) ? markDeleted : ''}${isIn(item, album.title) ? `<span class="tick">${icon('check')}</span>` : ''}</span>`;
+const memberCover = (album, item, isChecked = isIn(item, album.title)) => `<span class="cover">${cover(album)}${isDeleteAlbum(album) ? markDeleted : ''}${isChecked ? `<span class="tick">${icon('check')}</span>` : ''}</span>`;
 
 /// Lets an album be held and dragged to another place, like in AlbumGrid.swift.
 function mountAlbums(element) {
@@ -409,8 +436,29 @@ const isTimeline = (name) => name === 'library' || name === 'album';
 const layoutButton = () => (state.layout === 'days'
   ? `<button class="square accent" data-act="layout" data-id="grid" aria-label="Show as a grid">${icon('grid')}</button>`
   : `<button class="square accent" data-act="layout" data-id="days" aria-label="Separate by date">${icon('calendar')}</button>`);
-const isByDay = (name) => isTimeline(name) && state.layout === 'days';
-const columnsOf = (name) => (isTimeline(name) && state.layout === 'grid' ? 3 : 4);
+// The Delete album is in the order things were put in, so days make no sense there.
+const isByDay = (name) => isTimeline(name) && state.layout === 'days' && !showsDeleteAlbum(name);
+const columnsOf = (name) => (isTimeline(name) && !isByDay(name) ? 3 : 4);
+
+// Selection.swift
+const selectButton = (count) => `<button data-act="select" ${count ? '' : 'disabled'}>Select</button>`;
+const pickedTitle = () => (state.picked.size ? `${num(state.picked.size)} selected` : 'Select items');
+const PICK_HINT = 'Tap items, or drag across them';
+const cancelButton = '<button class="link" data-act="stopSelecting">Cancel</button>';
+const pickedItems = () => [...state.picked].map((id) => state.byID.get(id));
+function selectionBar() {
+  if (!state.picked) return '';
+  const album = state.tab === 'albums' ? state.albums.find((a) => a.id === state.albumID) : null;
+  const button = (act, name, title, extra = '') => `<button data-act="${act}" class="${extra}" ${state.picked.size ? '' : 'disabled'}>${icon(name)}${title}</button>`;
+  const putsBack = (album && isDeleteAlbum(album)) || (state.picked.size && pickedItems().every(isDeleted));
+  return `<div class="selection-bar">${button('picker', 'folder', 'Add to album')}${album && !isDeleteAlbum(album) ? button('removePicked', 'x', 'Remove from album') : ''}${putsBack ? button('restorePicked', 'undo', 'Put back') : button('deletePicked', 'trash', 'Delete', 'danger')}</div>`;
+}
+function changePicked(title, isMember, result) {
+  const count = items(state.picked.size);
+  for (const item of pickedItems().sort((a, b) => a.date - b.date)) setMember(item, title, isMember);
+  state.picked = null;
+  toast(`${count} ${result}`);
+}
 
 const moreMenu = (content) => `<details class="more"><summary class="square" aria-label="More">${icon('more')}</summary><div>${content}</div></details>`;
 const showDeletedToggle = () => `<button class="check" role="menuitemcheckbox" aria-checked="${state.showsDeleted}" data-act="showDeleted">Show deleted items${state.showsDeleted ? icon('check') : ''}</button>`;
@@ -486,7 +534,7 @@ function mountGrid(element) {
 
   const photo = (i, y, isPassing) => {
     const item = list[i];
-    const isSelected = name === 'delete' && state.selected.has(item.id);
+    const isSelected = name === 'delete' ? state.selected.has(item.id) : isTimeline(name) && Boolean(state.picked?.has(item.id));
     const isCurrent = name === 'batch' && item === current();
     const albums = name === 'batch' && isSorted(item) ? albumsWith(item) : [];
     const names = albums.map((album) => album.title).join(', ');
@@ -541,15 +589,47 @@ function mountGrid(element) {
     }
     return $(`.cell[data-index="${index}"]`, element)?.getBoundingClientRect();
   };
+  if (state.picked && isTimeline(name)) mountPicking(element, list);
   element.addEventListener('scroll', draw, { passive: true });
   element.redraw = () => { shown = ''; lastTop = element.scrollTop; draw(); };
   draw();
-  if (isTimeline(name)) {
+  if (isTimeline(name) && !showsDeleteAlbum(name)) {
     mountScrubber(element, (y) => {
       const row = rows[Math.min(rows.length - 1, rowAt(y))];
       return shortDate.format(list[row.first ?? row.index].date);
     });
   }
+}
+
+/// Dragging sideways selects everything from there to the finger. If it starts on
+/// something selected, it takes those out instead.
+function mountPicking(element, list) {
+  let drag = null;
+  const indexAt = (x, y) => document.elementFromPoint(x, y)?.closest('.cell')?.dataset.index;
+  element.style.touchAction = 'pan-y';
+  element.onpointerdown = (event) => { if (!event.button) drag = { x: event.clientX, y: event.clientY, from: indexAt(event.clientX, event.clientY) }; };
+  element.onpointermove = (event) => {
+    if (!drag?.from || !event.buttons) return;
+    if (!drag.before) {
+      const [dx, dy] = [Math.abs(event.clientX - drag.x), Math.abs(event.clientY - drag.y)];
+      if (Math.hypot(dx, dy) < 10) return;
+      if (dy > dx) { drag = null; return; }
+      drag.before = new Set(state.picked);
+      element.setPointerCapture(event.pointerId);
+    }
+    const to = indexAt(event.clientX, event.clientY);
+    if (to === undefined || to === drag.to) return;
+    drag.to = to;
+    const [first, last] = [Number(drag.from), Number(to)].sort((a, b) => a - b);
+    const isAdding = !drag.before.has(list[drag.from].id);
+    state.picked = new Set(drag.before);
+    for (const { id } of list.slice(first, last + 1)) isAdding ? state.picked.add(id) : state.picked.delete(id);
+    element.redraw();
+  };
+  element.onpointerup = element.onpointercancel = () => {
+    if (drag?.before) { swallowClick = true; setTimeout(() => { swallowClick = false; render(); }); }
+    drag = null;
+  };
 }
 
 /// The handle beside a timeline. It shows up while scrolling, with the date at
@@ -598,14 +678,15 @@ function gridItems(name) {
     return state.items.filter((item) => group.contains(item.date)
       && (state.batchFilter === 'all' || isSorted(item) === (state.batchFilter === 'filed')));
   }
-  if (name === 'delete') return inAlbum(deleteAlbum());
+  // What was put in last comes first.
+  if (name === 'delete') return inAlbum(deleteAlbum()).reverse();
   const hidden = new Set(state.showsDeleted ? [] : deleteAlbum()?.items);
   const shown = (list) => (hidden.size ? list.filter((item) => !hidden.has(item.id)) : list);
   if (name === 'album') {
     const album = state.albums.find((a) => a.id === state.albumID);
-    const list = inAlbum(album).sort((a, b) => b.date - a.date);
-    // The Delete album itself always shows everything.
-    return isDeleteAlbum(album) ? list : shown(list);
+    // The Delete album itself always shows everything, and what was put in last first.
+    if (isDeleteAlbum(album)) return inAlbum(album).reverse();
+    return shown(inAlbum(album).sort((a, b) => b.date - a.date));
   }
   if (state.filter === 'videos') return shown(state.items.filter((i) => i.type === 'video'));
   if (state.filter === 'favorites') return shown(state.items.filter((i) => i.favorite));
@@ -629,39 +710,54 @@ function homeScreen(isSheet) {
   if (!everything.total) {
     return top + `<div class="center">${message('photo', 'Nothing to sort yet', 'Photos and videos you take or save will show up here.', 'Check again', 'reload')}</div>`;
   }
-  const row = (g) => {
-    const isDone = g.total > 0 && g.sorted === g.total;
-    const status = !g.total ? 'Nothing here' : isDone ? `All ${num(g.total)} sorted` : `${num(g.sorted)} of ${num(g.total)}`;
-    return `<button class="row" data-act="open" data-id="${g.id}" ${g.total ? '' : 'disabled'}>
-      <span>${esc(g.title)}</span><small>${isDone ? icon('check') : ''}${status}</small>${icon('right', 'chevron')}${bar(g.sorted, g.total, 'thin')}</button>`;
-  };
+  const upNext = state.items.filter((item) => !isSorted(item)).slice(0, 3);
+  // Periods without photos are left out.
+  const periods = recent.filter((g) => g.total);
+  // This week and this month often have the same best photo.
+  const covers = periods.reduce((used, g) => [...used, coverOf(g, used)], []);
   return top + `<div class="scroll" data-scroll="home"><div class="cards">
     <section class="card padded">
-      <h3 class="big">${num(everything.sorted)} of ${num(everything.total)} sorted</h3>
-      <p>${percent === 0 && everything.sorted ? 'Less than 1%' : percent + '%'} of your library is sorted</p>
+      <div class="hero"><div><h3 class="percent">${percent === 0 && everything.sorted ? '&lt;1' : percent}%</h3><p>${num(everything.sorted)} of ${num(everything.total)} sorted</p></div>
+      ${upNext.length ? `<button class="fan" data-act="open" data-id="everything" tabindex="-1" aria-hidden="true">${upNext.map((item) => thumb(item)).reverse().join('')}</button>` : ''}</div>
       ${bar(everything.sorted, everything.total)}
       ${left ? `<button class="primary wide" data-act="open" data-id="everything">Sort ${num(left)} unsorted</button>`
         : `<p class="done">${icon('check')}Everything is sorted</p>`}
     </section>
-    <section class="card"><h3 class="title">Recent</h3><div class="rows">${recent.map(row).join('')}</div></section>
-    ${libraryCard(row)}</div></div>`;
+    ${periods.length ? `<section><h3 class="section-title">Recent</h3><div class="recents">${periods.map((g, i) => groupCard(g, g.title, [covers[i]])).join('')}</div></section>` : ''}
+    ${librarySection()}</div></div>`;
 }
 
-/// Months are shown one year at a time. Shorter years leave room below the card,
-/// so the page doesn't jump when the year changes.
-function libraryCard(row) {
+/// A photo from a period that isn't deleted, and a favorite if there is one.
+function coverOf(group, used = []) {
+  const own = state.items.filter((item) => group.contains(item.date) && !isDeleted(item));
+  const best = [...own.filter((item) => item.favorite), ...own];
+  return best.find((item) => !used.includes(item)) || best[0];
+}
+
+/// A period with a photo from it, how much is in it and how far you are.
+function groupCard(g, title, photos) {
+  const isDone = g.sorted === g.total;
+  return `<button class="group-card" data-act="open" data-id="${g.id}" aria-label="${esc(g.title)}, ${num(g.sorted)} of ${num(g.total)} sorted">
+    <span class="photos">${photos.map((item) => thumb(item)).join('')}</span>
+    ${isDone ? `<span class="tick">${icon('check')}</span>` : ''}
+    <span class="label"><b>${esc(title)}</b><small><i>${items(g.total)}</i><i>${isDone ? 'All sorted' : `${num(g.total - g.sorted)} left`}</i></small>${bar(g.sorted, g.total)}</span></button>`;
+}
+
+/// Months are shown one year at a time. Shorter years leave room below, so the page
+/// doesn't jump when the year changes.
+function librarySection() {
   const { months, years } = state.groups;
   const monthsOf = (year) => months.filter((month) => month.id.startsWith(`month-${year.title}-`));
   const at = Math.max(0, years.findIndex((year) => year.id === state.yearID));
   const isMonths = state.span === 'months';
   const step = (year, label) => (year ? `<button class="link" data-act="year" data-id="${year.id}" aria-label="Show ${year.title}">${label}</button>` : '<span></span>');
   const nav = isMonths ? `<div class="years">${step(years[at + 1], `${icon('left')}${years[at + 1]?.title}`)}<h3>${years[at].title}</h3>${step(years[at - 1], `${years[at - 1]?.title}${icon('right')}`)}</div>` : '';
-  const rows = isMonths ? monthsOf(years[at]) : years;
-  const tallest = Math.max(years.length, ...years.map((year) => monthsOf(year).length));
-  return `<div style="min-height:${tallest * 52 + 112}px"><section class="card">
-      <div class="segments-wrap">${segments('span', { months: 'Months', years: 'Years' }, state.span)}</div>
-      ${nav}<div class="rows ${state.fresh === 'rows' ? 'fresh' : ''}">${rows.map(row).join('')}</div>
-    </section></div>`;
+  const rows = Math.max(...years.map((year) => Math.ceil(monthsOf(year).length / 2)));
+  const cards = isMonths ? monthsOf(years[at]).map((g) => groupCard(g, g.title.split(' ')[0], [coverOf(g)]))
+    // Each year shows a photo from up to four of its months.
+    : years.map((g) => { const covers = monthsOf(g).map((month) => coverOf(month)).filter(Boolean).slice(0, 4); return groupCard(g, g.title, covers.length ? covers : [undefined]); });
+  return `<section>${segments('span', { months: 'Months', years: 'Years' }, state.span)}${nav}
+    <div class="group-cards ${isMonths ? 'two' : ''} ${state.fresh === 'rows' ? 'fresh' : ''}" ${isMonths ? `style="min-height:${rows * 140}px"` : ''}>${cards.join('')}</div></section>`;
 }
 
 const segments = (act, options, selected) => `<div class="segments">${Object.entries(options).map(([id, title]) =>
@@ -731,9 +827,10 @@ function photosScreen() {
     favorites: 'Pull a photo or video down while sorting to make it a favorite.',
   };
   const count = gridItems('library').length;
-  return header('Photos', items(count), '', layoutButton() + moreMenu(showDeletedToggle()))
-    + `<div class="segments-wrap">${segments('filter', { timeline: 'Timeline', videos: 'Videos', favorites: 'Favorites' }, state.filter)}</div>`
-    + (count ? gridSlot('library') : `<p class="center quiet">${empty[state.filter]}</p>`);
+  return (state.picked ? header(pickedTitle(), PICK_HINT, '', cancelButton)
+    : header('Photos', items(count), '', layoutButton() + moreMenu(selectButton(count) + showDeletedToggle())))
+    + `<div class="segments-wrap" ${state.picked ? 'inert' : ''}>${segments('filter', { timeline: 'Timeline', videos: 'Videos', favorites: 'Favorites' }, state.filter)}</div>`
+    + (count ? gridSlot('library') : `<p class="center quiet">${empty[state.filter]}</p>`) + selectionBar();
 }
 
 function albumsScreen() {
@@ -741,18 +838,57 @@ function albumsScreen() {
   if (album) {
     const count = gridItems('album').length;
     return `<div class="page-in ${state.isOpening ? 'opening' : ''}">
-      <header class="header titled"><button class="home" data-act="back" aria-label="Back to albums">${icon('left')}Albums</button>
-        <div><h2>${esc(album.title)}</h2><p>${items(count)}</p></div>
-        <span class="tools">${count ? layoutButton() : ''}${moreMenu(`${isDeleteAlbum(album) ? '' : showDeletedToggle()}<p>In Photos, look for \u201c${esc(album.title)}\u201d under Albums</p><button data-act="openPhotos">Open Photos</button><button data-act="rename" ${isDeleteAlbum(album) ? 'disabled' : ''}>Rename</button>`)}</span></header>
-      ${count ? gridSlot('album') : `<p class="center quiet">${album.items.length ? 'Nothing to show. Deleted items are hidden.' : 'This album is empty. Add to it from the Organize tab.'}</p>`}</div>`;
+      <header class="header titled">${state.picked ? '<span></span>' : `<button class="home" data-act="back" aria-label="Back to albums">${icon('left')}Albums</button>`}
+        <div><h2>${state.picked ? pickedTitle() : esc(album.title)}</h2><p>${state.picked ? PICK_HINT : items(count)}</p></div>
+        <span class="tools">${state.picked ? cancelButton : (count && !isDeleteAlbum(album) ? layoutButton() : '') + moreMenu(`${selectButton(count)}${isDeleteAlbum(album) ? '' : showDeletedToggle()}<p>In Photos, look for \u201c${esc(album.title)}\u201d under Albums</p><button data-act="openPhotos">Open Photos</button><button data-act="rename" ${isDeleteAlbum(album) ? 'disabled' : ''}>Rename</button>`)}</span></header>
+      ${count ? gridSlot('album') : `<p class="center quiet">${album.items.length ? 'Nothing to show. Deleted items are hidden.' : 'This album is empty. Add to it from the Organize tab.'}</p>`}${selectionBar()}</div>`;
   }
   const count = state.albums.length;
-  return header('Albums', count === 1 ? '1 album' : count ? `${num(count)} albums \u00b7 Hold and drag to reorder` : '0 albums') + (count
-    ? albumGrid('album', null, state.albums) + '<div class="footer"><button class="secondary wide" data-act="newAlbum" data-id="empty">' + icon('plus') + 'New album</button></div>'
+  const picked = state.pickedAlbums;
+  if (picked) {
+    const { size } = picked;
+    // The Delete album can't be combined with others.
+    return header(size ? `${size} selected` : 'Select albums', 'Tap the albums to combine', '', '<button class="link" data-act="stopAlbums">Cancel</button>')
+      + albumGrid('pickAlbum', null, sortingAlbums(), picked)
+      + `<div class="footer"><button class="primary wide" data-act="combine" ${size < 2 ? 'disabled' : ''}>${size < 2 ? 'Combine' : `Combine ${size} albums`}</button></div>`;
+  }
+  return header('Albums', count === 1 ? '1 album' : count ? `${num(count)} albums \u00b7 Hold and drag to reorder` : '0 albums', '',
+    sortingAlbums().length > 1 ? moreMenu('<button data-act="selectAlbums">Select</button>') : '') + (count
+    ? albumGrid('album', null, state.albums) + `<div class="footer">${combinedCard()}<button class="secondary wide" data-act="newAlbum" data-id="empty">${icon('plus')}New album</button></div>`
     : `<div class="center">${message('folder', 'No albums yet', 'Albums you create here also show up in the Photos app.', 'New album', 'newAlbum')}</div>`);
 }
 
+/// Says which albums were combined, and undoes it.
+function combinedCard() {
+  if (!state.combination) return '';
+  const { target, sources } = state.combination;
+  return `<div class="card combined"><div><b>${esc(listed(sources.map(({ album }) => album.title)))} combined into \u201c${esc(target.title)}\u201d</b><p>You can delete the empty albums in Photos.</p></div>
+    <button class="link" data-act="undoCombine">Undo</button><button class="square" data-act="forgetCombine" aria-label="Close">${icon('x')}</button></div>`;
+}
+
+/// Asks which album to keep, and says what will happen first.
+function combineSheet({ target, title = '', error }) {
+  const albums = state.albums.filter((album) => state.pickedAlbums.has(album.id));
+  const kept = albums.find((album) => album.id === target);
+  const all = albums.flatMap((album) => album.items);
+  const total = new Set(all).size;
+  const shared = [...new Set(all)].filter((id) => albums.filter((album) => album.items.includes(id)).length > 1).length;
+  const name = kept?.title ?? title.trim();
+  const row = (id, label, detail, face) => `<button class="choice" data-act="combineInto" data-id="${id}" aria-pressed="${id === target}">${face}<span><b>${esc(label)}</b><small>${detail}</small></span>${id === target ? `<i class="tick">${icon('check')}</i>` : '<i class="radio"></i>'}</button>`;
+  const fact = (name, text) => `<p>${icon(name)}<span>${text}</span></p>`;
+  return header('Combine albums', 'Choose where everything goes', '', '<button class="link" data-act="close">Cancel</button>') + `<div class="scroll" data-scroll="combine"><div class="cards">
+    <section class="card choices">${albums.map((album) => row(album.id, album.title, items(album.items.length), cover(album))).join('')}
+      ${row('new', 'New album', 'Keeps none of these names', `<span class="thumb empty">${icon('plus')}</span>`)}
+      ${target === 'new' ? `<input data-combine-title value="${esc(title)}" placeholder="Album name" aria-label="Album name" autocomplete="off" maxlength="80">` : ''}</section>
+    <section class="facts">${fact('photo', `<span data-combine-name>${name ? `\u201c${esc(name)}\u201d` : 'The new album'}</span> will have ${items(total)}.`)}
+      ${shared ? fact('stack', shared === 1 ? '1 of them is in more than one of these albums. It shows up once.' : `${num(shared)} of them are in more than one of these albums. They show up once.`) : ''}
+      ${fact('folder', `${esc(listed(albums.filter((album) => album !== kept).map((album) => album.title)))} will be empty. To remove an empty album, delete it in the Photos app.`)}
+      ${fact('check', "Your photos and videos aren't changed or deleted. You can undo this.")}</section></div></div>
+    <div class="footer">${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}<button class="primary wide" data-act="doCombine">Combine</button></div>`;
+}
+
 function sheetContent({ kind }) {
+  if (kind === 'combine') return combineSheet(state.sheet);
   if (kind === 'groups') return homeScreen(true);
   if (kind === 'batch') {
     const { id, title, total, sorted } = openGroup();
@@ -764,9 +900,9 @@ function sheetContent({ kind }) {
       + (gridItems('batch').length ? gridSlot('batch') : `<p class="center quiet">${empty}</p>`);
   }
   if (kind === 'albums') {
-    return header('Albums', sortingAlbums().some((album) => isIn(shownItem(), album.title)) ? 'Tap to add or take out. Hold and drag to reorder.' : 'Tap to add. Hold and drag to reorder.', 'close') + (sortingAlbums().length
-      ? albumGrid('pick', shownItem()) + `<div class="footer"><button class="secondary wide" data-act="newAlbum" data-id="file">${icon('plus')}New album</button></div>`
-      : `<div class="center">${message('folder', 'No albums yet', 'Create one to file the current item.', 'New album', 'newAlbum')}</div>`);
+    return header('Albums', !state.picked && sortingAlbums().some((album) => isIn(shownItem(), album.title)) ? 'Tap to add or take out. Hold and drag to reorder.' : 'Tap to add. Hold and drag to reorder.', 'close') + (sortingAlbums().length
+      ? albumGrid('pick', state.picked ? null : shownItem()) + `<div class="footer"><button class="secondary wide" data-act="newAlbum" data-id="file">${icon('plus')}New album</button></div>`
+      : `<div class="center">${message('folder', 'No albums yet', 'Create one to start sorting into.', 'New album', 'newAlbum')}</div>`);
   }
   // DeleteAlbumView.swift
   const count = deleteAlbum()?.items.length || 0;
@@ -812,15 +948,15 @@ function infoContent(item) {
     ])}${details.camera ? `<h3>Camera</h3>${rows([
       ['Camera', details.camera], ['Lens', details.lens], ['Aperture', details.aperture], ['Shutter speed', details.shutter], ['ISO', details.iso], ['Focal length', details.focal],
     ])}` : ''}${details.location ? `<h3>Location</h3><div class="map card" role="img" aria-label="Map"><i></i></div><p class="coordinates">${details.location}</p>` : ''}</div></div>
-      <div class="footer raised"><p>Photos may open on your recent items instead of this one. Look for ${item.date.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}.</p>
-        <button class="secondary wide" data-act="openPhotos">Open Photos</button></div>`;
+      <div class="footer raised"><p>The file you share includes its details, such as where it was taken.</p>
+        <div class="pair">${state.viewer ? '<button class="secondary wide" data-act="organizeHere">Organize from here</button>' : ''}<button class="secondary wide" data-act="share">${icon('share')}Share</button></div></div>`;
 }
 
 const dialogContent = ({ mode, value = '', error, item }) => `<form class="dialog" role="dialog" aria-modal="true" aria-label="${mode === 'rename' ? 'Rename album' : 'New album'}">
-  <h3>${mode === 'rename' ? 'Rename album' : 'New album'}</h3>${mode === 'file' ? `<p>${item ? 'This' : 'The current'} photo or video will be added to it.</p>` : ''}
+  <h3>${mode === 'rename' ? 'Rename album' : 'New album'}</h3>${mode === 'picked' ? '<p>The selected items will be added to it.</p>' : mode === 'file' ? `<p>${item ? 'This' : 'The current'} photo or video will be added to it.</p>` : ''}
   ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
   <input name="title" value="${esc(value)}" placeholder="Album name" aria-label="Album name" autocomplete="off" maxlength="80">
-  <div><button type="button" data-act="cancel">Cancel</button><button type="submit">${{ file: 'Create and add', rename: 'Rename' }[mode] || 'Create'}</button></div></form>`;
+  <div><button type="button" data-act="cancel">Cancel</button><button type="submit">${{ file: 'Create and add', picked: 'Create and add', rename: 'Rename' }[mode] || 'Create'}</button></div></form>`;
 
 // MARK: Rendering
 
@@ -1391,6 +1527,45 @@ async function fileCurrent(title) {
 }
 
 let playing;
+
+/// The bar at the bottom of a video that has started. Dragging goes forward and back.
+function showProgress({ page, elapsed, video }) {
+  const clock = $('.clock', page);
+  const length = video ? video.duration || 0 : pager.item.duration;
+  if (!$('.track', clock)) {
+    clock.classList.add('bar-on');
+    clock.innerHTML = '<span></span><i class="track"><b></b></i><span></span>';
+    const track = $('.track', clock);
+    clock.onpointerdown = (event) => {
+      event.stopPropagation();
+      if (!event.composedPath().includes(track)) return;
+      const session = playing;
+      const go = ({ clientX }) => {
+        const { left, width } = track.getBoundingClientRect();
+        const end = session.video ? session.video.duration || 0 : pager.item.duration;
+        session.elapsed = Math.min(1, Math.max(0, (clientX - left) / width)) * end;
+        if (session.video) session.video.currentTime = session.elapsed;
+        showProgress(session);
+      };
+      track.setPointerCapture(event.pointerId);
+      session.isHeld = true;
+      page.classList.add('scrubbing');
+      session.video?.pause();
+      go(event);
+      track.onpointermove = go;
+      track.onpointerup = track.onpointercancel = () => {
+        track.onpointermove = track.onpointerup = track.onpointercancel = null;
+        session.isHeld = false;
+        page.classList.remove('scrubbing');
+        if (session.isOn) session.video?.play();
+      };
+    };
+  }
+  const [now, , all] = clock.children;
+  now.textContent = time(Math.floor(elapsed));
+  all.textContent = time(length);
+  $('b', clock).style.width = `${length ? Math.min(100, (elapsed / length) * 100) : 0}%`;
+}
 function stopVideo() {
   clearInterval(liveTimer);
   clearInterval(playing?.timer);
@@ -1398,7 +1573,10 @@ function stopVideo() {
   const { page, video, length } = playing;
   page.classList.remove('playing');
   if (video) { video.pause(); video.currentTime = 0; }
-  $('.clock', page).textContent = length;
+  const clock = $('.clock', page);
+  clock.classList.remove('bar-on');
+  clock.onpointerdown = null;
+  clock.textContent = length;
   playing = null;
 }
 
@@ -1410,12 +1588,14 @@ function toggleVideo() {
   page.classList.toggle('playing', playing.isOn);
   clearInterval(playing.timer);
   if (playing.video) playing.isOn ? playing.video.play() : playing.video.pause();
+  showProgress(playing);
   if (!playing.isOn) return;
 
   const session = playing;
   session.timer = setInterval(() => {
+    if (session.isHeld) return;
     // Sample videos are only a moving picture with a running clock.
-    if (!session.video) playNote(session.elapsed * 4);
+    if (!session.video) playNote(Math.round(session.elapsed * 4));
     session.elapsed = session.video ? session.video.currentTime : session.elapsed + .25;
     const length = session.video ? session.video.duration || 0 : pager.item?.duration ?? state.viewer.list[state.viewer.position].duration;
     if (session.video ? session.video.ended : session.elapsed >= length) {
@@ -1424,7 +1604,7 @@ function toggleVideo() {
       page.classList.remove('playing');
       clearInterval(session.timer);
     }
-    $('.clock', page).textContent = `${time(session.elapsed)} / ${time(length)}`;
+    showProgress(session);
   }, 250);
 }
 
@@ -1435,7 +1615,40 @@ const actions = {
     // Like in iOS, tapping the open tab goes back to its first screen.
     if (id === state.tab) state.albumID = null;
     state.tab = id;
+    state.picked = null;
+    state.pickedAlbums = null;
   },
+  selectAlbums() { state.pickedAlbums = new Set(); },
+  stopAlbums() { state.pickedAlbums = null; },
+  pickAlbum(id) { if (!state.pickedAlbums.delete(id)) state.pickedAlbums.add(id); },
+  combine() {
+    const albums = state.albums.filter((album) => state.pickedAlbums.has(album.id));
+    // Moves as little as possible.
+    state.sheet = { kind: 'combine', target: albums.reduce((a, b) => (b.items.length > a.items.length ? b : a)).id };
+  },
+  combineInto(id) { state.sheet = { ...state.sheet, target: id, error: '' }; },
+  doCombine() {
+    const albums = state.albums.filter((album) => state.pickedAlbums.has(album.id));
+    const { target } = state.sheet;
+    const title = (state.sheet.title || '').trim();
+    if (target === 'new') {
+      const existing = title && albumTitled(title);
+      const error = !title ? 'The new album needs a name.'
+        : existing ? `There's already an album called \u201c${existing.title}\u201d. Choose another name.`
+          : isDeleteTitle(title) ? 'That name is used for things you want to delete. Choose another one.' : '';
+      if (error) { state.sheet.error = error; return; }
+    }
+    combineAlbums(albums, albums.find((album) => album.id === target) || addAlbum(title));
+    state.sheet = null;
+    state.pickedAlbums = null;
+  },
+  undoCombine: undoCombination,
+  forgetCombine() { state.combination = null; },
+  select() { state.picked = new Set(); },
+  stopSelecting() { state.picked = null; },
+  deletePicked() { changePicked(DELETE, true, `moved to ${DELETE}`); },
+  restorePicked() { changePicked(DELETE, false, `taken out of ${DELETE}`); },
+  removePicked() { const { title } = state.albums.find((a) => a.id === state.albumID); changePicked(title, false, `removed from ${title}`); },
   open(id) {
     state.groupID = id;
     state.history = [];
@@ -1444,6 +1657,17 @@ const actions = {
     rebuildQueue();
     state.sheet = null;
     state.tab = 'organize';
+  },
+  organizeHere() {
+    const item = shownItem();
+    state.viewer = state.info = null;
+    actions.open('everything');
+    const index = state.queue.indexOf(item);
+    if (index >= 0) { state.position = index; return; }
+    // It's in an album already, so it isn't part of the batch.
+    const next = state.queue.findIndex((i) => i.date <= item.date);
+    state.position = next >= 0 ? next : state.queue.length;
+    toast(next >= 0 ? 'Already in an album. This is the next one that isn\'t.' : 'Everything after that one is in an album.');
   },
   span(id) { state.span = id; state.fresh = 'rows'; },
   year(id) { state.yearID = id; state.fresh = 'rows'; },
@@ -1474,11 +1698,12 @@ const actions = {
   },
   allow() { state.phase = 'ready'; },
   reload() { toast('Nothing new yet'); },
+  share() { toast('The real app opens the share sheet here'); },
   openPhotos() { toast('The real app opens Photos here'); },
   putBack() { putBack(state.selected); state.sheet = null; },
   album(id) { state.albumID = id; state.isOpening = true; },
   back() { state.albumID = null; },
-  newAlbum(id) { state.dialog = { mode: id === 'file' || state.sheet?.kind === 'albums' ? 'file' : 'empty', item: state.viewer && shownItem() }; state.sheet = null; state.picker = false; },
+  newAlbum(id) { state.dialog = { mode: state.picked ? 'picked' : id === 'file' || state.sheet?.kind === 'albums' ? 'file' : 'empty', item: state.viewer && shownItem() }; state.sheet = null; state.picker = false; },
   showDeleted() { state.showsDeleted = !state.showsDeleted; state.fresh = 'grid'; },
   picker() { state.picker = true; },
   closePicker() { state.picker = false; },
@@ -1497,6 +1722,7 @@ const actions = {
   cancel() { state.dialog = null; },
   pick(id) {
     const { title } = state.albums.find((a) => a.id === id);
+    if (state.picked) { changePicked(title, true, `added to ${title}`); state.picker = false; return true; }
     if (state.viewer) {
       const isMember = isIn(shownItem(), title);
       setMember(shownItem(), title, !isMember);
@@ -1525,6 +1751,9 @@ const actions = {
     } else if (gridName === 'delete') {
       const { id } = list[position];
       if (!state.selected.delete(id)) state.selected.add(id);
+    } else if (state.picked) {
+      const { id } = list[position];
+      if (!state.picked.delete(id)) state.picked.add(id);
     } else {
       state.viewer = { list, position, grid: gridName };
       state.zoomFrom = button.getBoundingClientRect();
@@ -1542,6 +1771,12 @@ document.addEventListener('click', (event) => {
   if (actions[button.dataset.act](button.dataset.id, button.dataset, button) !== false) render();
 });
 
+document.addEventListener('input', ({ target }) => {
+  if (!target.matches('[data-combine-title]')) return;
+  state.sheet.title = target.value;
+  $('#layers [data-combine-name]').textContent = target.value.trim() ? `\u201c${target.value.trim()}\u201d` : 'The new album';
+});
+
 document.addEventListener('submit', (event) => {
   event.preventDefault();
   const title = new FormData(event.target).get('title').trim();
@@ -1553,6 +1788,7 @@ document.addEventListener('submit', (event) => {
     return;
   }
   state.dialog = null;
+  if (title && mode === 'picked') { changePicked(title, true, `added to ${title}`); render(); return; }
   if (title && item) { setMember(item, title, true); toast(`Added to ${title}`); render(); return; }
   if (title && mode === 'empty' && !albumTitled(title)) addAlbum(title);
   render();

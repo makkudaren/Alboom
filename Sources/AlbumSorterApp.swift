@@ -28,6 +28,7 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.page.ignoresSafeArea())
             .task {
+                PhotoShare.removeCopies()
                 await model.reload()
                 #if targetEnvironment(simulator)
                 if SelfTest.isRequested { await SelfTest.run(model) }

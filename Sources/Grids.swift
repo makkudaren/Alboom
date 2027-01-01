@@ -108,6 +108,8 @@ struct PhotoViewer: View {
     /// Where a photo goes back to.
     var closesInto: (Int) -> CGRect? = { _ in nil }
     let onClose: () -> Void
+    /// Called when Organize opens, to close what else is in front of it.
+    var onOrganize: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = false
@@ -117,6 +119,8 @@ struct PhotoViewer: View {
     @State private var showsAlbums = false
     /// Set when "New album" is picked in the sheet. An alert can't show under it.
     @State private var wantsNewAlbum = false
+    /// Set when "Organize from here" is picked in the details.
+    @State private var wantsOrganize = false
     @State private var isNamingAlbum = false
     @State private var newAlbumTitle = ""
     @State private var notice: SorterModel.Notice?
@@ -173,7 +177,7 @@ struct PhotoViewer: View {
         .onAppear {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isOpen = true }
         }
-        .sheet(item: $sheet, onDismiss: nameNewAlbum) { sheet in
+        .sheet(item: $sheet, onDismiss: finishSheet) { sheet in
             sheetContent(sheet)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -195,6 +199,11 @@ struct PhotoViewer: View {
             InfoView(
                 asset: current,
                 albumNames: model.albumNames(of: current),
+                canOrganize: !model.isWorking,
+                onOrganize: {
+                    wantsOrganize = true
+                    self.sheet = nil
+                },
                 onClose: { self.sheet = nil })
         case .albums:
             AlbumPicker(
@@ -297,7 +306,12 @@ struct PhotoViewer: View {
         }
     }
 
-    private func nameNewAlbum() {
+    /// Does what was picked in a sheet, now that it's gone.
+    private func finishSheet() {
+        if wantsOrganize {
+            wantsOrganize = false
+            organizeFromHere()
+        }
         guard wantsNewAlbum else { return }
         wantsNewAlbum = false
         newAlbumTitle = ""
@@ -392,14 +406,28 @@ struct PhotoViewer: View {
     }
 
     private func close() {
+        leave(into: closesInto(position)) {}
+    }
+
+    /// Fades away instead of going back to the grid, because Organize opens.
+    private func organizeFromHere() {
+        let current = photo(position)
+        leave(into: nil) {
+            onOrganize()
+            model.organize(from: current)
+        }
+    }
+
+    private func leave(into frame: CGRect?, then finish: @escaping () -> Void) {
         guard isOpen else { return }
         showAlbums(false)
-        closingFrame = closesInto(position)
+        closingFrame = frame
         isClosing = true
         withAnimation(.easeOut(duration: 0.22)) { isOpen = false }
         Task {
             try? await Task.sleep(nanoseconds: 220_000_000)
             onClose()
+            finish()
         }
     }
 
@@ -433,13 +461,16 @@ private struct ClearBackground: ViewModifier {
     }
 }
 
-/// A timeline that opens the tapped photo full screen.
+/// A timeline that opens the tapped photo full screen, or selects it while selecting.
 struct BrowsableTimeline: View {
     @ObservedObject var model: SorterModel
     let timeline: PhotoTimeline
-    /// False for the Delete album, where it's clear that everything is deleted.
-    var marksDeleted = true
+    /// The album that's shown. Nil in the Photos tab.
+    var album: Album?
+    /// Nil while not selecting.
+    @Binding var selection: PhotoSelection?
     @AppStorage(PhotoLayout.storageKey) private var layout = PhotoLayout.days
+    @State private var notice: SorterModel.Notice?
     @State private var opened: Opened?
     @State private var grid = TimelineGridProxy()
 
@@ -452,12 +483,18 @@ struct BrowsableTimeline: View {
     }
 
     var body: some View {
-        TimelineGrid(
-            timeline: timeline, layout: layout, proxy: grid,
-            mark: model.marker(marksDeleted: marksDeleted)
-        ) { index in
-            let frame = grid.frame(ofPhoto: index)
-            withoutAnimation { opened = Opened(id: index, frame: frame, photos: timeline.photos) }
+        VStack(spacing: 0) {
+            TimelineGrid(
+                timeline: timeline,
+                // Days only make sense in order of date.
+                layout: timeline.isByDate ? layout : .grid,
+                proxy: grid,
+                mark: model.marker(marksDeleted: marksDeleted),
+                selectedIDs: selection?.ids,
+                onTap: tap,
+                onDrag: select)
+                .overlay(alignment: .bottom) { noticeArea }
+            SelectionBar(model: model, album: album, selection: $selection) { notice = $0 }
         }
         .fullScreenCover(item: $opened) { opened in
             PhotoViewer(
@@ -469,6 +506,47 @@ struct BrowsableTimeline: View {
                 openedFrom: opened.frame,
                 closesInto: { reveal($0, of: opened.photos) },
                 onClose: { withoutAnimation { self.opened = nil } })
+        }
+    }
+
+    /// In the Delete album it's clear that everything is deleted.
+    private var marksDeleted: Bool { album?.isDeleteAlbum != true }
+
+    private var noticeArea: some View {
+        ZStack {
+            if let notice {
+                NoticeView(notice: notice) { self.notice = nil }
+            }
+        }
+        .padding(.horizontal, 16)
+        .animation(.easeOut(duration: 0.2), value: notice)
+    }
+
+    private func tap(_ index: Int) {
+        guard selection == nil else {
+            selection?.toggle(timeline.photos.object(at: index))
+            return
+        }
+        let frame = grid.frame(ofPhoto: index)
+        withoutAnimation { opened = Opened(id: index, frame: frame, photos: timeline.photos) }
+    }
+
+    /// Selects everything between where the drag started and the finger. If it started on
+    /// something selected, it takes those out instead.
+    private func select(_ drag: SelectionDrag) {
+        switch drag {
+        case .began:
+            grid.selectionBeforeDrag = selection
+        case .moved(let start, let end):
+            let photos = timeline.photos
+            guard var new = grid.selectionBeforeDrag, max(start, end) < photos.count else { return }
+            let isSelecting = !new.contains(photos.object(at: start))
+            for index in min(start, end)...max(start, end) {
+                new.set(isSelecting, photos.object(at: index))
+            }
+            selection = new
+        case .ended:
+            grid.selectionBeforeDrag = nil
         }
     }
 

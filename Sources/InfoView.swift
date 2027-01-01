@@ -6,12 +6,20 @@ import SwiftUI
 struct InfoView: View {
     let asset: PHAsset
     let albumNames: String?
+    var canOrganize = true
+    /// Goes to this one in Organize. Nil if it's already open there.
+    var onOrganize: (() -> Void)?
     let onClose: () -> Void
 
     private typealias Row = PhotoDetails.Camera.Row
 
     @State private var file: PhotoDetails.File?
     @State private var camera: PhotoDetails.Camera?
+    /// Set while a copy to share is being made.
+    @State private var sharing: Task<Void, Never>?
+    /// How much has come from iCloud, if it wasn't on the phone.
+    @State private var downloaded: Double?
+    @State private var shareProblem: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,30 +54,72 @@ struct InfoView: View {
             file = await PhotoDetails.file(of: asset)
             camera = await PhotoDetails.camera(of: asset)
         }
+        .onDisappear { sharing?.cancel() }
     }
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(photosHint)
+            Text(shareProblem ?? "The file you share includes its details, such as where it was taken.")
                 .font(.caption)
-                .foregroundColor(Theme.secondaryText)
+                .foregroundColor(shareProblem == nil ? Theme.secondaryText : Theme.danger)
                 .fixedSize(horizontal: false, vertical: true)
-            Button {
-                PhotosApp.open(at: asset)
-            } label: {
-                Text("Open Photos")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                if let onOrganize {
+                    Button(action: onOrganize) {
+                        Text("Organize from here")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(!canOrganize)
+                    .accessibilityHint("Opens the Organize tab, starting with this one")
+                }
+                Button(action: share) {
+                    shareLabel
+                        .frame(maxWidth: .infinity)
+                }
+                .disabled(sharing != nil)
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .buttonStyle(SecondaryButtonStyle())
         }
         .padding(16)
         .background(Theme.surface.ignoresSafeArea(edges: .bottom))
     }
 
-    private var photosHint: String {
-        let hint = "Photos may open on your recent items instead of this one."
-        guard let date = asset.creationDate else { return hint }
-        return hint + " Look for \(date.formatted(date: .abbreviated, time: .shortened))."
+    @ViewBuilder
+    private var shareLabel: some View {
+        if sharing == nil {
+            Label("Share", systemImage: "square.and.arrow.up")
+        } else {
+            HStack(spacing: 8) {
+                ProgressView()
+                if let downloaded, downloaded < 1 {
+                    Text("Downloading \(Int(downloaded * 100))%")
+                        .monospacedDigit()
+                } else {
+                    Text("Getting it ready")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func share() {
+        shareProblem = nil
+        downloaded = nil
+        sharing = Task { @MainActor in
+            do {
+                let file = try await PhotoShare.copy(of: asset) { progress in
+                    Task { @MainActor in downloaded = progress }
+                }
+                PhotoShare.present(file)
+            } catch is CancellationError {
+                // The details were closed.
+            } catch {
+                shareProblem = "This couldn't be shared. Check your connection and free storage, then try again."
+            }
+            sharing = nil
+        }
     }
 
     private var generalRows: [Row] {
